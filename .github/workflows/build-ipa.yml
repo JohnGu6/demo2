@@ -1,0 +1,237 @@
+name: Build iOS IPA（断点续编）
+
+# 和 build-ipa.yml 的区别：一个 job 编不完 6 小时，就切成几段。
+#
+#   每次运行最多编 240 分钟 → 到点自动停 → 把 sccache 编译缓存存进 Actions 缓存
+#   → 下次 Re-run 自动接着上一次的进度编，已编过的编译单元直接命中、不重编。
+#   一般两轮（合计 6-8 小时墙钟）就出 dist，之后跟方案 A 一样只跑 app job。
+#
+# 用法：
+#   1. 把这个文件放到 .github/workflows/build-ipa.yml（替换原来的）
+#   2. 第一次跑会显示"没编完"的黄色提示，正常
+#   3. 去 Actions 页面点 Re-run all jobs，第二/三轮接着编
+#   4. 看到 app job 起来 = 引擎编完了，出包
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write # 续编要靠读写缓存
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  # 续编绝不能被新推取消，否则进度白攒
+  cancel-in-progress: false
+
+jobs:
+  engine:
+    name: 引擎（分段编，缓存命中即跳过）
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    timeout-minutes: 355
+    outputs:
+      cache-key: ${{ steps.fp.outputs.key }}
+      done: ${{ steps.state.outputs.done }}
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      # 单侧 4G，两轮加起来也不会顶爆仓库 10G 的缓存配额
+      SCCACHE_CACHE_SIZE: 4G
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: 计算引擎缓存指纹
+        id: fp
+        run: |
+          set -euo pipefail
+          REL="$(shasum -a 256 engine/release.txt | cut -c1-12)"
+          PATCH="$(find patches tools/development -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          KEY="gecko-ios-dist-${REL}-${PATCH}-nolto-j2"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+          echo "cache key: $KEY"
+
+      - name: 取回引擎产物（已编完过就直接跳过）
+        id: dist
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            engine/firefox/obj-aarch64-apple-ios/dist
+            engine/firefox/toolkit/mozapps/extensions/default-theme
+            browser/Reynard/ThirdParty
+          key: ${{ steps.fp.outputs.key }}
+
+      - name: 取回上几轮的编译缓存（续编）
+        id: scc
+        if: steps.dist.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/.sccache
+          key: sccache-${{ steps.fp.outputs.key }}-${{ github.run_number }}
+          restore-keys: |
+            sccache-${{ steps.fp.outputs.key }}-
+
+      - name: 腾磁盘
+        if: steps.dist.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          du -sh .sccache 2>/dev/null || true
+          df -h /
+          xcrun simctl delete all || true
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/* || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: 拉 Firefox 源码
+        if: steps.dist.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          chmod +x tools/development/*.sh
+          RELEASE_TAG="$(tr -d '\000\r' < engine/release.txt | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          echo "release tag: ${RELEASE_TAG}"
+          rm -rf engine/firefox
+          if ! git clone --depth 1 --branch "$RELEASE_TAG" https://github.com/mozilla-firefox/firefox engine/firefox; then
+            echo "::warning::tag 拉不下来，退回默认分支"
+            rm -rf engine/firefox
+            git clone --depth 1 https://github.com/mozilla-firefox/firefox engine/firefox
+          fi
+          git -C engine/firefox log -1 --oneline
+
+      - name: 打引擎补丁
+        if: steps.dist.outputs.cache-hit != 'true'
+        run: ./tools/development/apply-patches.sh
+
+      - name: 准备 Rust / sccache
+        if: steps.dist.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-ios
+          brew install sccache || brew upgrade sccache || true
+          which sccache && sccache --version
+          echo "SCCACHE_PATH=$(which sccache)" >> "$GITHUB_ENV"
+
+      - name: 编第三方依赖（idevice / ZIPFoundation）
+        if: steps.dist.outputs.cache-hit != 'true'
+        run: ./tools/development/build-deps.sh
+
+      # 关键：单步最多 240 分钟。到点被掐断不丢已完成的东西，
+      # sccache 边编边落盘，下一轮直接命中。
+      - name: 编 Gecko（本轮最多 240 分钟，到点自停）
+        id: build
+        if: steps.dist.outputs.cache-hit != 'true'
+        timeout-minutes: 240
+        continue-on-error: true
+        env:
+          REYNARD_DISABLE_LTO: "1"
+          REYNARD_JOBS: "2"
+        run: |
+          set -uo pipefail
+          ./tools/development/build-gecko.sh
+
+      - name: 收尾：把编译缓存刷到磁盘
+        if: always() && steps.dist.outputs.cache-hit != 'true'
+        run: |
+          sccache --stop-server || true
+          du -sh .sccache 2>/dev/null || true
+
+      - name: 判断引擎这轮编完没有
+        id: state
+        if: always()
+        run: |
+          if [ -f engine/firefox/obj-aarch64-apple-ios/dist/bin/XUL ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+            echo "引擎产物齐全"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::本轮没编完（正常）。去 Actions 页面点 Re-run all jobs，下一轮接着编，已编过的不会重编。"
+          fi
+
+      - name: 存本轮编译缓存（供下一轮续编）
+        if: always() && steps.dist.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/.sccache
+          key: sccache-${{ steps.fp.outputs.key }}-${{ github.run_number }}
+
+      - name: 存引擎产物（只有真编完才存，半成品不污染缓存）
+        if: steps.state.outputs.done == 'true' && steps.dist.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            engine/firefox/obj-aarch64-apple-ios/dist
+            engine/firefox/toolkit/mozapps/extensions/default-theme
+            browser/Reynard/ThirdParty
+          key: ${{ steps.fp.outputs.key }}
+
+  app:
+    name: App + IPA
+    needs: engine
+    if: needs.engine.outputs.done == 'true'
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: 取回引擎产物
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            engine/firefox/obj-aarch64-apple-ios/dist
+            engine/firefox/toolkit/mozapps/extensions/default-theme
+            browser/Reynard/ThirdParty
+          key: ${{ needs.engine.outputs.cache-key }}
+
+      - name: 检查引擎产物
+        run: |
+          set -euo pipefail
+          test -f engine/firefox/obj-aarch64-apple-ios/dist/bin/XUL || { echo "::error::产物没取到，缓存可能被清，重跑一次"; exit 1; }
+          du -sh engine/firefox/obj-aarch64-apple-ios/dist
+
+      - name: 编 App（不签名）
+        run: |
+          set -euo pipefail
+          cd browser
+          xcodebuild \
+            -project Reynard.xcodeproj \
+            -scheme Reynard \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build | tee "$GITHUB_WORKSPACE/xcodebuild.log" | tail -40
+
+      - name: 打包 ipa / tipa
+        run: |
+          set -euo pipefail
+          APP=$(find browser/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "app: $APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out
+          zip -qry Reynard-Qianchuan.ipa Payload
+          cp Reynard-Qianchuan.ipa Reynard-Qianchuan.tipa
+          ls -lh
+          cd ..
+          mkdir -p artifact && cp out/Reynard-Qianchuan.ipa out/Reynard-Qianchuan.tipa artifact/
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: reynard-qianchuan-ipa
+          path: artifact/*
+          if-no-files-found: error
+
+      - name: 失败也把日志留下
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-logs
+          path: xcodebuild.log
+          if-no-files-found: ignore
