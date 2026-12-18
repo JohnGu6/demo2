@@ -72,6 +72,10 @@ for patch_file in $patch_files; do
 
 	if ! git -C "$SUBMODULE_PATH" apply --3way --whitespace=nowarn "$patch_file"; then
 		echo "Failed to apply $rel_path."
+		# CI 里没有人能敲回车，直接失败退出，别挂到超时
+		if [ ! -t 0 ]; then
+			exit 1
+		fi
 		echo "Resolve conflicts in $SUBMODULE_PATH, then press Enter to continue or type q to stop."
 		read -r response
 		if [[ "$response" == "q" || "$response" == "Q" ]]; then

@@ -3,7 +3,7 @@ new file mode 100644
 index 000000000000..cfd1e4a21dc9
 --- /dev/null
 +++ b/media/libcubeb/src/cubeb_audiounit_ios.mm
-@@ -0,0 +1,585 @@
+@@ -0,0 +1,593 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -272,6 +272,7 @@ index 000000000000..cfd1e4a21dc9
 +                       queue:nil
 +                  usingBlock:routeChanged];
 +
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
 +      if (__builtin_available(iOS 26.0, *)) {
 +        [[NSNotificationCenter defaultCenter]
 +            addObserverForName:AVAudioSessionAvailableInputsChangeNotification
@@ -279,6 +280,7 @@ index 000000000000..cfd1e4a21dc9
 +                         queue:nil
 +                    usingBlock:routeChanged];
 +      }
++#endif
 +
 +      [[NSNotificationCenter defaultCenter]
 +          addObserverForName:AVAudioSessionMediaServicesWereResetNotification
@@ -403,8 +405,14 @@ index 000000000000..cfd1e4a21dc9
 +      category = AVAudioSessionCategoryPlayAndRecord;
 +      mode = voiceProcessing ? AVAudioSessionModeVideoChat
 +                             : AVAudioSessionModeDefault;
-+      options = AVAudioSessionCategoryOptionDefaultToSpeaker |
-+                AVAudioSessionCategoryOptionAllowBluetoothHFP |
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
++      AVAudioSessionCategoryOptions bluetoothInput =
++          AVAudioSessionCategoryOptionAllowBluetoothHFP;
++#else
++      AVAudioSessionCategoryOptions bluetoothInput =
++          AVAudioSessionCategoryOptionAllowBluetooth;
++#endif
++      options = AVAudioSessionCategoryOptionDefaultToSpeaker | bluetoothInput |
 +                AVAudioSessionCategoryOptionAllowBluetoothA2DP |
 +                AVAudioSessionCategoryOptionAllowAirPlay;
 +    }

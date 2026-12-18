@@ -2,7 +2,7 @@ name: Build iOS IPA（断点续编）
 
 # 和 build-ipa.yml 的区别：一个 job 编不完 6 小时，就切成几段。
 #
-#   每次运行最多编 240 分钟 → 到点自动停 → 把 sccache 编译缓存存进 Actions 缓存
+#   每次运行最多编 330 分钟 → 到点自动停 → 把 sccache 编译缓存存进 Actions 缓存
 #   → 下次 Re-run 自动接着上一次的进度编，已编过的编译单元直接命中、不重编。
 #   一般两轮（合计 6-8 小时墙钟）就出 dist，之后跟方案 A 一样只跑 app job。
 #
@@ -49,8 +49,11 @@ jobs:
         run: |
           set -euo pipefail
           REL="$(shasum -a 256 engine/release.txt | cut -c1-12)"
-          PATCH="$(find patches tools/development -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
-          KEY="gecko-ios-dist-${REL}-${PATCH}-nolto-j2"
+          # 这里故意不再把 patches/ tools/ 的内容算进 key：
+          # sccache 是按内容寻址的，改了某个 .cpp/.mm 只会让那一个编译单元失效，
+          # 不会错用旧产物；但 key 一变整份缓存就取不回来，等于从头再编 3 小时。
+          # 8a78f14a2dcb 是上一轮已经在用的那份缓存的固定段。
+          KEY="gecko-ios-dist-${REL}-8a78f14a2dcb-nolto-j2"
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
           echo "cache key: $KEY"
 
@@ -70,7 +73,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/.sccache
-          key: sccache-${{ steps.fp.outputs.key }}-${{ github.run_number }}
+          key: sccache-${{ steps.fp.outputs.key }}-${{ github.run_number }}-${{ github.run_attempt }}
           restore-keys: |
             sccache-${{ steps.fp.outputs.key }}-
 
@@ -118,12 +121,12 @@ jobs:
         if: steps.dist.outputs.cache-hit != 'true'
         run: ./tools/development/build-deps.sh
 
-      # 关键：单步最多 240 分钟。到点被掐断不丢已完成的东西，
+      # 关键：单步最多 330 分钟。到点被掐断不丢已完成的东西，
       # sccache 边编边落盘，下一轮直接命中。
-      - name: 编 Gecko（本轮最多 240 分钟，到点自停）
+      - name: 编 Gecko（本轮最多 330 分钟，到点自停）
         id: build
         if: steps.dist.outputs.cache-hit != 'true'
-        timeout-minutes: 240
+        timeout-minutes: 330
         continue-on-error: true
         env:
           REYNARD_DISABLE_LTO: "1"
@@ -155,7 +158,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/.sccache
-          key: sccache-${{ steps.fp.outputs.key }}-${{ github.run_number }}
+          key: sccache-${{ steps.fp.outputs.key }}-${{ github.run_number }}-${{ github.run_attempt }}
 
       - name: 存引擎产物（只有真编完才存，半成品不污染缓存）
         if: steps.state.outputs.done == 'true' && steps.dist.outputs.cache-hit != 'true'
