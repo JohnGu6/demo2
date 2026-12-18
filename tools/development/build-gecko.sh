@@ -27,6 +27,32 @@ if [ ! -d "$FIREFOX_DIR" ]; then
 	exit 1
 fi
 
+# Firefox 162 写死要 macOS SDK >= 27.2 / iOS SDK >= 18.4，
+# 免费 runner 的 Xcode 只有 macOS 15.5 / iOS 18.5，把门槛放下来用系统 SDK。
+# 同时关掉这两个 SDK 的 bootstrap 下载：Apple CDN 那两份 pkg 在 runner 上下不来
+# （sha512 对不上）。clang 的 bootstrap 保留，我们需要它自带的 lld 链接器。
+python3 - "$FIREFOX_DIR/build/moz.configure/toolchain.configure" <<'PYEOF'
+import re
+import sys
+
+path = sys.argv[1]
+src = open(path).read()
+for name in ("mac_sdk_min_version", "ios_sdk_min_version"):
+    pattern = re.compile(r'(def %s\(\):\s*\n\s*return )"[^"]+"' % name)
+    src, count = pattern.subn(r'\1"13.0"', src, count=1)
+    print(("patched %s -> 13.0" if count else "WARN: 没找到 %s") % name)
+for old, new in (
+    ('when=depends("--with-macos-sdk")(lambda x: not x),', "when=False,"),
+    ('when=depends("--with-ios-sdk")(lambda x: not x)', "when=False"),
+):
+    if old in src:
+        src = src.replace(old, new, 1)
+        print("patched:", old)
+    else:
+        print("WARN: 没找到 %r" % old)
+open(path, "w").write(src)
+PYEOF
+
 if [ -f "$FIREFOX_DIR/.mozconfig" ]; then
 	mv "$FIREFOX_DIR/.mozconfig" "$FIREFOX_DIR/.mozconfig.bak"
 fi
