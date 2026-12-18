@@ -162,7 +162,7 @@ jobs:
           set -euo pipefail
           chmod +x tools/development/*.sh
           # 有完整源码树时先从源码补全（能顺手把 ErrorList.h 这类生成头一起管了）
-          if [ -d engine/firefox ]; then
+          if [ -f engine/firefox/widget/uikit/moz.build ]; then
             python3 tools/development/stage-headers.py --root "$PWD" || echo "::warning::闭包补全有未解析项，交给下面的硬性检查"
           fi
           ./tools/development/ensure-headers.sh

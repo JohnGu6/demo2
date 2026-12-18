@@ -102,6 +102,12 @@ fi
 cd "$FIREFOX_DIR"
 ./mach build
 
+# 整编完成不代表头文件都装好了：实测 dist/include 会缺两块
+# （widget/uikit 的 EXPORTS 一整组、xpcom/base 的 nsError.h）。
+# 这里补跑一次 export，把 dist/include 真正填满，缓存存下来的就是完整的。
+echo "=== 补跑 build export（只装头文件，几秒钟）"
+./mach build export || echo "::warning::build export 没跑通，交给 App job 的 ensure-headers.sh 补"
+
 rm "$FIREFOX_DIR/.mozconfig"
 if [ -f "$FIREFOX_DIR/.mozconfig.bak" ]; then
 	mv "$FIREFOX_DIR/.mozconfig.bak" "$FIREFOX_DIR/.mozconfig"

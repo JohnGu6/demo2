@@ -27,6 +27,7 @@ PAIRS='
 GeckoView/GeckoViewSwiftSupport.h|widget/uikit/GeckoViewSwiftSupport.h
 GeckoView/GeckoViewRuntimeSupport.h|widget/uikit/GeckoViewRuntimeSupport.h
 GeckoView/IOSBootstrap.h|toolkit/xre/IOSBootstrap.h
+nsError.h|xpcom/base/nsError.h
 mozilla/widget/GeckoViewRuntimeSupport.h|widget/uikit/GeckoViewRuntimeSupport.h
 mozilla/widget/GeckoViewSupport.h|widget/uikit/GeckoViewSupport.h
 mozilla/widget/IOSView.h|widget/uikit/IOSView.h
@@ -70,7 +71,7 @@ if [ ! -s "$SRC/widget/uikit/GeckoViewSwiftSupport.h" ]; then
 	git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch "$TAG" \
 		https://github.com/mozilla-firefox/firefox "$WORK"
 	git -C "$WORK" sparse-checkout init --cone
-	git -C "$WORK" sparse-checkout set widget/uikit toolkit/xre
+	git -C "$WORK" sparse-checkout set widget/uikit toolkit/xre xpcom/base
 	git -C "$WORK" checkout --quiet
 	# 克隆下来的是没打补丁的原版：有的头是补丁改出来的（GeckoViewRuntimeSupport.h
 	# 是新增的，UIKitCompositorWidget.h / BackgroundColor.h 也是），所以把这两个
@@ -104,7 +105,7 @@ while IFS='|' read -r dest src; do
 	mkdir -p "$(dirname "$INC/$dest")"
 	cp -f "$SRC/$src" "$INC/$dest"
 	[ -s "$INC/$dest" ] || { echo "::error::拷完还是空的：$INC/$dest"; exit 1; }
-	echo "补入 $dest  <-  $src（$(wc -l < "$INC/$dest" | tr -d ' ') 行）"
+	echo "补入 $dest  <-  ${src}（$(wc -l < "$INC/$dest" | tr -d ' ') 行）"
 	copied=$((copied + 1))
 done <<EOF
 $(printf '%s\n' "$PAIRS" | sed '/^$/d')
