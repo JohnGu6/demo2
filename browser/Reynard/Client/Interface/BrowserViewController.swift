@@ -58,7 +58,6 @@ final class BrowserViewController: UIViewController {
     lazy var tabManager: TabManager = TabManager(
         delegate: self,
         sessionHandlerDelegate: self,
-        thumbnailDelegate: self,
         sessionManager: sessionManager,
         promptCoordinator: promptCoordinator,
         permissionCoordinator: permissionCoordinator,
@@ -70,7 +69,6 @@ final class BrowserViewController: UIViewController {
     private let allowsSidebarHosting: Bool
     private(set) var startup: TabStartup?
     private var shouldRestoreContentFocus = false
-    var tabBarDropSessions = Set<ObjectIdentifier>()
     private(set) var browserLayout = BrowserLayout.initial(
         interfaceIdiom: UIDevice.current.userInterfaceIdiom
     )
@@ -170,18 +168,6 @@ final class BrowserViewController: UIViewController {
     }
     
     override var childForStatusBarHidden: UIViewController? {
-        return sidebarCoordinator.statusBarController
-    }
-    
-    override func _multitaskingDragExclusionRects() -> [NSValue] {
-        guard !tabOverview.isPresented else {
-            return []
-        }
-        
-        return browserChrome.multitaskingDragExclusionRects(in: view).map(NSValue.init(cgRect:))
-    }
-    
-    override func _childViewControllerForMultitaskingDragExclusionRects() -> UIViewController? {
         return sidebarCoordinator.statusBarController
     }
     
@@ -304,11 +290,6 @@ final class BrowserViewController: UIViewController {
     
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        let changesBrowserLayout = previousTraitCollection.map(traitCollection.hasDifferentBrowserLayout(comparedTo:)) ?? true
-        guard changesBrowserLayout else {
-            return
-        }
-        
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   self.isViewLoaded,
@@ -321,8 +302,9 @@ final class BrowserViewController: UIViewController {
             self.browserChrome.syncSidebarButton(splitViewController: self.splitViewController)
             self.refreshAddressBar()
             self.updateBrowserLayout(animated: false)
-            self.tabOverview.invalidateItemLayout()
-            self.tabBar.setNeedsLayout()
+            self.tabOverview.invalidateCollectionLayouts()
+            self.tabBar.invalidateLayout()
+            self.tabOverview.refreshForCurrentOrientation()
         }
     }
     
@@ -346,19 +328,14 @@ final class BrowserViewController: UIViewController {
             coordinator.animate { _ in
                 self.syncBrowserNavigationChrome(animated: false)
                 self.browserChrome.syncSidebarButton(splitViewController: self.splitViewController)
-                self.tabOverview.invalidateItemLayout()
-                if !self.sidebarCoordinator.hostsSidebar {
-                    self.tabOverview.applyLayout(toolbarPosition: self.resolveBrowserLayout().tabOverviewToolbarPosition, animated: false)
-                }
-                self.tabBar.setNeedsLayout()
+                self.tabOverview.invalidateCollectionLayouts()
+                self.tabBar.invalidateLayout()
             } completion: { _ in
                 self.syncBrowserNavigationChrome(animated: false)
                 self.browserChrome.syncSidebarButton(splitViewController: self.splitViewController)
                 self.contentView.setTransitionTransform(.identity)
                 self.browserChrome.addressBar.resetHorizontalTransition()
-                self.tabOverview.invalidateItemLayout()
-                self.tabBar.scrollToActiveItem()
-                self._setNeedsUpdateOfMultitaskingDragExclusionRects()
+                self.tabOverview.refreshForCurrentOrientation()
                 DispatchQueue.main.async {
                     guard self.isViewLoaded,
                           self.view.window != nil else {
@@ -386,13 +363,11 @@ final class BrowserViewController: UIViewController {
         )
         configureBrowserChromeActions()
         tabBar.dataSource = self
-        browserChrome.tabBarDropExpansionView.delegate = self
         tabOverview.configure(dataSource: self, delegate: self, presentationContext: self)
         
-        view.addSubview(tabOverview.backdropView)
         view.addSubview(contentView)
-        view.addSubview(tabOverview)
         view.addSubview(browserChrome)
+        view.addSubview(tabOverview)
         contentView.configureLayout(
             topAnchor: view.topAnchor,
             bottomAnchor: view.bottomAnchor
@@ -412,11 +387,6 @@ final class BrowserViewController: UIViewController {
             tabOverview.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tabOverview.topAnchor.constraint(equalTo: view.topAnchor),
             tabOverview.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            
-            tabOverview.backdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tabOverview.backdropView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tabOverview.backdropView.topAnchor.constraint(equalTo: view.topAnchor),
-            tabOverview.backdropView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
     }
     
@@ -426,6 +396,9 @@ final class BrowserViewController: UIViewController {
         }
         contentView.onForward = { [weak self] in
             self?.tabManager.goForward()
+        }
+        contentView.onHistorySwipeBegan = { [weak self] in
+            self?.captureHistoryThumbnail(isPreparedForNavigation: true)
         }
         contentView.onErrorAction = { [weak self] action in
             self?.performErrorPageAction(action)
@@ -437,10 +410,12 @@ final class BrowserViewController: UIViewController {
         
         browserChrome.onBack = { [weak self] in
             self?.toolbarController.reset(preserveManualCollapse: true)
+            self?.captureHistoryThumbnail(isPreparedForNavigation: true)
             self?.tabManager.goBack()
         }
         browserChrome.onForward = { [weak self] in
             self?.toolbarController.reset(preserveManualCollapse: true)
+            self?.captureHistoryThumbnail(isPreparedForNavigation: true)
             self?.tabManager.goForward()
         }
         browserChrome.configureNavigationMenus(
@@ -463,6 +438,7 @@ final class BrowserViewController: UIViewController {
                 }
                 
                 self.toolbarController.reset(preserveManualCollapse: true)
+                self.captureHistoryThumbnail(isPreparedForNavigation: true)
                 self.tabManager.goToHistory(offset: direction == .back ? -(index + 1) : index + 1)
             }
         )
@@ -647,10 +623,6 @@ final class BrowserViewController: UIViewController {
         browserChrome.onKeyboardDismissal = { [weak self] in
             self?.tabManager.selectedTab?.session.dismissSoftwareKeyboard()
         }
-        
-        browserChrome.onDragExclusionAreaChange = { [weak self] in
-            self?._setNeedsUpdateOfMultitaskingDragExclusionRects()
-        }
     }
     
     func updateBrowserLayout(
@@ -681,6 +653,7 @@ final class BrowserViewController: UIViewController {
         
         let layoutBlock = {
             self.view.layoutIfNeeded()
+            self.tabOverview.collection.applyPresentationTransforms()
         }
         
         animated
@@ -694,13 +667,6 @@ final class BrowserViewController: UIViewController {
         browserChrome.resetAddressBarEditing()
         overlayCoordinator.discardAll(animated: false)
         applyBrowserLayout(animated: false)
-    }
-    
-    var hasAddressBarEditingOrOverlays: Bool {
-        let isEditing = browserChrome.addressBar.isEditingText || searchOverlayCoordinator.isFocused
-        let showsSearch = overlayCoordinator.contains(.search, on: .embedded) || overlayCoordinator.contains(.search, on: .detached)
-        let showsDetachedHomepage = overlayCoordinator.contains(.homepage, on: .detached)
-        return isEditing || showsSearch || showsDetachedHomepage
     }
     
     func dismissAddressBarEditingAndChromeOverlay() {
@@ -738,7 +704,6 @@ final class BrowserViewController: UIViewController {
             }
         }
         
-        browserChrome.tabBarDropExpansionView.isHidden = !showsTabBarDropExpansion
         applyTabOverviewLayout()
         applyBrowserChromeLayout(animated: animated)
         updateNavigationButtons()
@@ -785,24 +750,18 @@ final class BrowserViewController: UIViewController {
     }
     
     var targetTabBarVisibility: TabBar.Visibility {
-        let hasTabBarContent = tabManager.activeTabs.count > 1 || !tabBarDropSessions.isEmpty
-        guard usesTabBar, hasTabBarContent else {
+        guard browserLayout.chromeMode == .pad else {
+            return .hidden
+        }
+        
+        let showsTabBar = browserLayout.interfaceIdiom == .pad
+        ? tabManager.activeTabs.count > 1
+        : tabManager.activeTabs.count > 1 && Prefs.AppearanceSettings.showsLandscapeTabBar
+        guard showsTabBar else {
             return .hidden
         }
         
         return tabOverview.isPresented ? .layoutReserved : .visible
-    }
-    
-    private var usesTabBar: Bool {
-        guard browserLayout.chromeMode == .pad else {
-            return false
-        }
-        
-        return browserLayout.interfaceIdiom == .pad || Prefs.AppearanceSettings.showsLandscapeTabBar
-    }
-    
-    private var showsTabBarDropExpansion: Bool {
-        return !isShowingFullscreenMedia && usesTabBar && targetTabBarVisibility == .hidden
     }
     
     private func applyTabOverviewLayout() {
@@ -826,7 +785,7 @@ final class BrowserViewController: UIViewController {
             mode: browserLayout.chromeMode,
             presentation: isShowingFullscreenMedia
             ? .fullscreenMedia
-            : (tabOverview.coversBrowserChrome ? .tabOverview : .browsing),
+            : (tabOverview.isPresented ? .tabOverview : .browsing),
             search: searchState,
             topInset: browserTopInset(),
             interfaceIdiom: browserLayout.interfaceIdiom,
@@ -908,12 +867,6 @@ final class BrowserViewController: UIViewController {
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(engineViewDidShow(_:)),
-            name: .engineViewDidShow,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(addressBarPositionDidChange),
             name: .addressBarPositionDidChange,
             object: nil
@@ -952,9 +905,7 @@ final class BrowserViewController: UIViewController {
     
     @objc private func newTabDisplayOptionDidChange() {
         homepageOverlayCoordinator.updatePresentation(animated: true)
-        if let tab = tabManager.selectedTab {
-            tabManager.thumbnails.captureThumbnail(of: tab)
-        }
+        captureThumbnail(for: tabManager.selectedTab)
     }
     
     @objc func addressBarPositionDidChange() {
@@ -1075,19 +1026,6 @@ final class BrowserViewController: UIViewController {
         requestContentKeyboardFocus(for: session)
     }
     
-    @objc private func engineViewDidShow(_ notification: Notification) {
-        guard let source = notification.object as? UIView,
-              let session = tabManager.selectedTab?.session,
-              let engineView = session.engineView,
-              source.isDescendant(of: engineView),
-              !tabOverview.isPresented,
-              !tabOverview.isTransitionRunning else {
-            return
-        }
-        
-        requestContentKeyboardFocus(for: session)
-    }
-    
     @objc private func keyboardFrameWillChange(_ notification: Notification) {
         guard let frameValue = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue,
               let screen = view.window?.screen else {
@@ -1200,10 +1138,9 @@ final class BrowserViewController: UIViewController {
             contentView.setHistoryNavigation(
                 canGoBack: false,
                 canGoForward: false,
-                returnsToOpenerOnBack: false,
                 backPreviewImage: nil,
                 forwardPreviewImage: nil,
-                isNavigationGestureEnabled: false
+                isSwipeEnabled: false
             )
             return
         }
@@ -1218,10 +1155,9 @@ final class BrowserViewController: UIViewController {
         contentView.setHistoryNavigation(
             canGoBack: tabManager.canGoBack,
             canGoForward: tab.state.navigationState.canGoForward,
-            returnsToOpenerOnBack: !tab.state.navigationState.canGoBack && tabManager.openerTab != nil,
             backPreviewImage: tab.state.navigationState.canGoBack ? previewImages.backImage : nil,
             forwardPreviewImage: previewImages.forwardImage,
-            isNavigationGestureEnabled: true
+            isSwipeEnabled: true
         )
     }
     

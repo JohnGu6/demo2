@@ -13,7 +13,6 @@ final class HomepageFaviconLoader {
     
     private let updateIcon: (UIImage?, UIColor?, Bool) -> Void
     private var representedURL: URL?
-    private var loadedURL: URL?
     private var loadTask: Task<Void, Never>?
     
     init(_ updateIcon: @escaping (UIImage?, UIColor?, Bool) -> Void) {
@@ -25,22 +24,16 @@ final class HomepageFaviconLoader {
     }
     
     func loadIcon(for url: URL) {
-        guard url != loadedURL else {
-            return
-        }
-        
         representedURL = url
         loadTask?.cancel()
         loadTask = nil
         
         if let bundledImage = UIImage(named: Self.bundledIconName(for: url)) {
-            loadedURL = url
             updateIcon(bundledImage, nil, false)
             return
         }
         
         if let cachedPresentation = Self.faviconStore.cachedFaviconPresentation(for: url) {
-            loadedURL = url
             updateIcon(cachedPresentation.image, nil, cachedPresentation.shouldInset)
             return
         }
@@ -68,7 +61,6 @@ final class HomepageFaviconLoader {
                 }
                 
                 let presentation = Self.faviconStore.faviconPresentation(for: loadedImage)
-                self.loadedURL = loadingURL
                 self.updateIcon(presentation.image, nil, presentation.shouldInset)
             }
         }
@@ -76,7 +68,6 @@ final class HomepageFaviconLoader {
     
     func reset() {
         representedURL = nil
-        loadedURL = nil
         loadTask?.cancel()
         loadTask = nil
         applyFallbackIcon()

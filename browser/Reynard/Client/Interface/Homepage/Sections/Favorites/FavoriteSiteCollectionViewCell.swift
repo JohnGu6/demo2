@@ -17,11 +17,18 @@ final class FavoriteSiteCollectionViewCell: UICollectionViewCell {
         static let shadowRadius: CGFloat = 5
         static let shadowOffsetWidth: CGFloat = 0
         static let shadowOffsetHeight: CGFloat = 2
+        static let reorderLiftedOutset: CGFloat = 4
+        static let reorderLiftAnimationDuration: TimeInterval = 0.18
+    }
+    
+    enum ReorderState {
+        case resting
+        case lifted
     }
     
     static let reuseIdentifier = "FavoriteSiteCollectionViewCell"
     
-    var contextMenuPreviewView: UIView {
+    var contextMenuAnchorView: UIView {
         return iconBackgroundView
     }
     
@@ -69,6 +76,8 @@ final class FavoriteSiteCollectionViewCell: UICollectionViewCell {
     
     private var shadowWidthConstraint: NSLayoutConstraint?
     private var shadowHeightConstraint: NSLayoutConstraint?
+    private var shadowTopConstraint: NSLayoutConstraint?
+    private(set) var reorderState: ReorderState = .resting
     
     // MARK: - Lifecycle
     
@@ -85,6 +94,7 @@ final class FavoriteSiteCollectionViewCell: UICollectionViewCell {
         super.prepareForReuse()
         titleLabel.text = nil
         iconView.reset()
+        setReorderState(.resting, animated: false)
     }
     
     override func layoutSubviews() {
@@ -97,6 +107,11 @@ final class FavoriteSiteCollectionViewCell: UICollectionViewCell {
         titleLabel.text = favorite.title
         titleLabel.textColor = titleColor
         iconView.configure(bookmark: favorite)
+    }
+    
+    func setReorderState(_ state: ReorderState, animated: Bool) {
+        reorderState = state
+        applyReorderState(animated: animated)
     }
     
     // MARK: - Configuration
@@ -123,11 +138,13 @@ final class FavoriteSiteCollectionViewCell: UICollectionViewCell {
     private func configureConstraints() {
         let shadowWidthConstraint = shadowView.widthAnchor.constraint(equalToConstant: UX.maximumIconSize)
         let shadowHeightConstraint = shadowView.heightAnchor.constraint(equalToConstant: UX.maximumIconSize)
+        let shadowTopConstraint = shadowView.topAnchor.constraint(equalTo: contentView.topAnchor)
         self.shadowWidthConstraint = shadowWidthConstraint
         self.shadowHeightConstraint = shadowHeightConstraint
+        self.shadowTopConstraint = shadowTopConstraint
         
         NSLayoutConstraint.activate([
-            shadowView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            shadowTopConstraint,
             shadowView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             shadowWidthConstraint,
             shadowHeightConstraint,
@@ -171,8 +188,31 @@ final class FavoriteSiteCollectionViewCell: UICollectionViewCell {
         ).cgPath
     }
     
+    private func applyReorderState(animated: Bool) {
+        let outset = reorderState == .lifted ? UX.reorderLiftedOutset : 0
+        shadowTopConstraint?.constant = -outset
+        updateIconSize()
+        updateShadowColor()
+        
+        let animations = {
+            self.contentView.layoutIfNeeded()
+        }
+        
+        if animated {
+            UIView.animate(
+                withDuration: UX.reorderLiftAnimationDuration,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState],
+                animations: animations
+            )
+        } else {
+            animations()
+        }
+    }
+    
     private func currentIconSize() -> CGFloat {
-        return min(bounds.width, UX.maximumIconSize)
+        let iconSize = min(bounds.width, UX.maximumIconSize)
+        return reorderState == .lifted ? iconSize + (UX.reorderLiftedOutset * 2) : iconSize
     }
     
     private func cornerRadius(for iconSize: CGFloat) -> CGFloat {

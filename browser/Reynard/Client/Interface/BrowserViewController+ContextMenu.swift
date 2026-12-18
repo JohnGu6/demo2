@@ -9,6 +9,10 @@ import GeckoView
 import UIKit
 
 extension BrowserViewController: ContextMenuCoordinatorHost {
+    func captureSourceTabThumbnail() {
+        captureThumbnail(for: tabManager.selectedTab)
+    }
+    
     func contextMenuOpenLink(_ url: URL, disposition: TabOpenDisposition) {
         let mode: TabMode
         let target: TabInsertionTarget
@@ -33,6 +37,8 @@ extension BrowserViewController: ContextMenuCoordinatorHost {
             return
         }
         
+        captureThumbnail(for: tabManager.selectedTab)
+        tabBar.setPendingExpansion(to: tab)
         browserChrome.addressBar.animateAutomaticTabTransition(to: tab) { [weak self] in
             self?.tabManager.selectTab(tab)
         }

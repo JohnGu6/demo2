@@ -9,6 +9,7 @@ import GeckoView
 import UIKit
 
 protocol ContextMenuCoordinatorHost: AnyObject {
+    func captureSourceTabThumbnail()
     func contextMenuOpenLink(_ url: URL, disposition: TabOpenDisposition)
     func contextMenuPresentShareSheet(items: [Any], sourceView: UIView, sourceRect: CGRect)
     func contextMenuRestoreInteraction(for session: GeckoSession)
@@ -120,6 +121,7 @@ final class ContextMenuCoordinator: NSObject {
         }
         
         isCommitting = true
+        host.captureSourceTabThumbnail()
         guard let session = preview.releaseSession() else {
             isCommitting = false
             return

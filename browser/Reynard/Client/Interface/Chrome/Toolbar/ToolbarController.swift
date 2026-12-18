@@ -11,7 +11,7 @@ final class ToolbarController {
     enum LockReason: Hashable {
         case addressBarTransition
         case addressBarEditing
-        case navigationGesture
+        case historyNavigation
         case inputRelocation
         case pageNavigation
         case homepageOverlay
@@ -73,14 +73,14 @@ final class ToolbarController {
             self?.reset()
         }
         
-        let navigationGestureHandler = contentView.onNavigationGestureBegan
-        contentView.onNavigationGestureBegan = { [weak self] in
-            self?.lock(for: .navigationGesture)
-            navigationGestureHandler?()
+        let historySwipeHandler = contentView.onHistorySwipeBegan
+        contentView.onHistorySwipeBegan = { [weak self] in
+            self?.lock(for: .historyNavigation)
+            historySwipeHandler?()
         }
         
-        contentView.onNavigationGestureEnded = { [weak self] in
-            self?.unlock(for: .navigationGesture)
+        contentView.onHistorySwipeEnded = { [weak self] in
+            self?.unlock(for: .historyNavigation)
         }
         
         contentView.onVerticalScroll = { [weak self] scrollDelta, position in
@@ -199,16 +199,12 @@ final class ToolbarController {
             return
         }
         reset(
-            preserveManualCollapse: reason == .pageNavigation || reason == .navigationGesture
+            preserveManualCollapse: reason == .pageNavigation || reason == .historyNavigation
         )
     }
     
     func unlock(for reason: LockReason) {
         lockReasons.remove(reason)
-    }
-    
-    func isLocked(for reason: LockReason) -> Bool {
-        return lockReasons.contains(reason)
     }
     
     // MARK: - Scroll Handling

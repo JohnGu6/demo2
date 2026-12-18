@@ -248,26 +248,8 @@ public class GeckoSession {
         return window?.view()
     }
     
-    public func snapshot(scale: CGFloat, completion: @escaping (UIImage?) -> Void) {
-        guard let window else {
-            completion(nil)
-            return
-        }
-        
-        window.snapshot(withScale: scale, completion: completion)
-    }
-    
-    public func pauseComposition() {
-        window?.pauseComposition()
-    }
-    
-    public func resumeComposition(completion: @escaping () -> Void) {
-        guard let window else {
-            completion()
-            return
-        }
-        
-        window.resumeComposition(completion: completion)
+    public func snapshot() -> UIImage? {
+        return window?.snapshot()
     }
     
     public func close() {

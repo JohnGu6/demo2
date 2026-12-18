@@ -21,27 +21,6 @@ enum TabRemovalBehavior {
     case none
 }
 
-enum TabArrangement {
-    case title
-    case website
-    
-    func orders(_ tab: Tab, before otherTab: Tab) -> Bool {
-        switch self {
-        case .title:
-            return tab.title.localizedStandardCompare(otherTab.title) == .orderedAscending
-        case .website:
-            switch (tab.highLevelDomain, otherTab.highLevelDomain) {
-            case let (domain?, otherDomain?):
-                return domain.localizedStandardCompare(otherDomain) == .orderedAscending
-            case (.some, nil):
-                return true
-            case (nil, _):
-                return false
-            }
-        }
-    }
-}
-
 enum TabInsertionTarget: Equatable {
     case end
     case afterSelected
@@ -67,7 +46,6 @@ enum TabManagerUpdateReason {
     case loading
     case loadError
     case thumbnail
-    case restorationThumbnail
     case pageBackgroundColor
     case firstContentfulPaint
     case readerMode
@@ -85,17 +63,20 @@ protocol TabListSource: AnyObject {
 
 protocol TabManagerDelegate: AnyObject {
     func tabManagerDidChangeTabs(_ tabManager: TabManager)
-    func tabManagerDidLoadRestoredFavicons(_ tabManager: TabManager)
     func tabManagerDidTerminateSelectedTab(_ tabManager: TabManager)
     func tabManager(_ tabManager: TabManager, didSelect tab: Tab, previous previousTab: Tab?)
     func tabManager(_ tabManager: TabManager, didReplaceSelectedSession previousSession: GeckoSession, with replacementSession: GeckoSession)
     func tabManager(_ tabManager: TabManager, didUpdate tab: Tab, reason: TabManagerUpdateReason)
+    func tabManager(_ tabManager: TabManager, didFinishLoading session: GeckoSession)
+    func tabManager(_ tabManager: TabManager, captureHistoryThumbnailFor tab: Tab, url: String)
     func tabManager(_ tabManager: TabManager, animateReturnTo tab: Tab, completion: @escaping () -> Void)
     func tabManager(_ tabManager: TabManager, animateNewTabSelectionTo tab: Tab, completion: @escaping () -> Void)
 }
 
 extension TabManagerDelegate {
     func tabManagerDidTerminateSelectedTab(_ tabManager: TabManager) {}
+    func tabManager(_ tabManager: TabManager, didFinishLoading session: GeckoSession) {}
+    func tabManager(_ tabManager: TabManager, captureHistoryThumbnailFor tab: Tab, url: String) {}
     func tabManager(_ tabManager: TabManager, didReplaceSelectedSession previousSession: GeckoSession, with replacementSession: GeckoSession) {}
     func tabManager(_ tabManager: TabManager, animateNewTabSelectionTo tab: Tab, completion: @escaping () -> Void) {
         completion()
@@ -146,23 +127,11 @@ final class TabManager: NSObject {
             }
         }
         
-        func sort(by arrangement: TabArrangement) {
-            let selectedTab = self.selectedTab
-            tabs.sort(by: arrangement.orders)
-            
-            if let selectedTab,
-               let index = tabs.firstIndex(where: { $0 === selectedTab }) {
-                selectedIndex = index
-            }
-        }
-        
         func removeAll() {
             tabs.removeAll(keepingCapacity: true)
             selectedIndex = -1
         }
     }
-    
-    private static let restorationThumbnailTimeout: TimeInterval = 5
     
     private let regularTabList = TabList()
     private let privateTabList = TabList()
@@ -208,7 +177,6 @@ final class TabManager: NSObject {
     
     private weak var delegate: TabManagerDelegate?
     private weak var sessionHandlerDelegate: TabSessionHandlerDelegate?
-    private weak var thumbnailDelegate: TabThumbnailControllerDelegate?
     let sessionManager: SessionManager
     private let promptCoordinator: PromptCoordinator
     private let permissionCoordinator: PermissionCoordinator
@@ -219,7 +187,6 @@ final class TabManager: NSObject {
     private let historyStore: HistoryStore
     
     private(set) lazy var readerMode = ReaderModeController(delegate: self)
-    private(set) lazy var thumbnails = TabThumbnailController(delegate: thumbnailDelegate, tabManager: self)
     private let systemMediaSession = SystemMediaSession.shared
     private let networkMonitor = NWPathMonitor()
     private var selectionCounter = 0
@@ -235,7 +202,6 @@ final class TabManager: NSObject {
     init(
         delegate: TabManagerDelegate?,
         sessionHandlerDelegate: TabSessionHandlerDelegate?,
-        thumbnailDelegate: TabThumbnailControllerDelegate?,
         sessionManager: SessionManager,
         promptCoordinator: PromptCoordinator,
         permissionCoordinator: PermissionCoordinator,
@@ -247,7 +213,6 @@ final class TabManager: NSObject {
     ) {
         self.delegate = delegate
         self.sessionHandlerDelegate = sessionHandlerDelegate
-        self.thumbnailDelegate = thumbnailDelegate
         self.sessionManager = sessionManager
         self.promptCoordinator = promptCoordinator
         self.permissionCoordinator = permissionCoordinator
@@ -352,6 +317,14 @@ final class TabManager: NSObject {
         }
     }
     
+    func notifyFinishedLoading(_ session: GeckoSession) {
+        delegate?.tabManager(self, didFinishLoading: session)
+    }
+    
+    func requestHistoryThumbnail(for tab: Tab, url: String) {
+        delegate?.tabManager(self, captureHistoryThumbnailFor: tab, url: url)
+    }
+    
     // MARK: - Startup
     
     func createInitialTab(_ startup: TabStartup) {
@@ -420,69 +393,17 @@ final class TabManager: NSObject {
         
         let selectedTabList = tabList(for: selectedTabMode)
         let selectedTab = selectedTabList.tabs[max(selectedTabList.selectedIndex, 0)]
-        selectedTab.favicon = faviconStore.cachedFavicon(for: selectedTab.url)
         
         if Prefs.HomepageSettings.openingScreen == .lastTab,
            sessionManager.isForeground {
-            restoreTabIfNeeded(selectedTab, showsThumbnail: false)
+            restoreTabIfNeeded(selectedTab)
             sessionManager.open(selectedTab.session)
         }
-        
-        (regularTabs + privateTabs).forEach(loadRestoredThumbnail)
-        loadRestoredFavicons(of: regularTabs + privateTabs)
         
         delegate?.tabManagerDidChangeTabs(self)
         
         selectTab(selectedTab)
         return true
-    }
-    
-    private func loadRestoredThumbnail(of tab: Tab) {
-        guard tab.thumbnail == nil else {
-            return
-        }
-        
-        store.loadThumbnail(for: tab.id) { [weak self, weak tab] thumbnail in
-            guard let self,
-                  let tab,
-                  let thumbnail,
-                  tab.thumbnail == nil,
-                  self.index(of: tab) != nil else {
-                return
-            }
-            
-            tab.thumbnail = thumbnail
-            self.notifyUpdate(for: tab, reason: .thumbnail)
-        }
-    }
-    
-    private func loadRestoredFavicons(of tabs: [Tab]) {
-        let group = DispatchGroup()
-        for tab in tabs where tab.favicon == nil {
-            let url = tab.url
-            group.enter()
-            faviconStore.loadCachedFavicon(for: url) { [weak tab] favicon in
-                defer {
-                    group.leave()
-                }
-                
-                guard let tab,
-                      tab.favicon == nil,
-                      tab.url == url else {
-                    return
-                }
-                
-                tab.favicon = favicon
-            }
-        }
-        
-        group.notify(queue: .main) { [weak self] in
-            guard let self else {
-                return
-            }
-            
-            self.delegate?.tabManagerDidLoadRestoredFavicons(self)
-        }
     }
     
     private func makeRestoredTab(from snapshot: TabManagementStore.TabSnapshot, isPrivate: Bool) -> Tab {
@@ -501,6 +422,8 @@ final class TabManager: NSObject {
             title: snapshot.title,
             url: snapshot.url,
             createdAt: snapshot.createdAt,
+            favicon: faviconStore.cachedFavicon(for: snapshot.url),
+            thumbnail: snapshot.thumbnail,
             isMuted: snapshot.isMuted,
             isPrivate: isPrivate
         )
@@ -776,12 +699,16 @@ final class TabManager: NSObject {
         
         let previousTab = selectedTab
         let previousTabInMode = selectedTabMode == tab.mode ? previousTab : nil
-        deactivateSelectedSession(for: tab)
         
         selectedTabMode = tab.mode
         selectionCounter += 1
         tabList(for: tab.mode).selectedIndex = index
         tab.state.selectionOrder = selectionCounter
+        
+        if previousTab?.session !== tab.session,
+           let previousSession = previousTab?.session {
+            sessionManager.deactivate(previousSession)
+        }
         
         recoverSelectedSessionIfNeeded()
         restoreTabIfNeeded(tab)
@@ -794,22 +721,15 @@ final class TabManager: NSObject {
     }
     
     private func selectWithAnimation(_ tab: Tab) {
-        deactivateSelectedSession(for: tab)
+        if let previousSession = selectedTab?.session,
+           previousSession !== tab.session {
+            sessionManager.deactivate(previousSession)
+        }
+        
         selectedTabMode = tab.mode
         delegate?.tabManager(self, animateNewTabSelectionTo: tab) { [weak self] in
             self?.selectTab(tab)
         }
-    }
-    
-    private func deactivateSelectedSession(for tab: Tab) {
-        guard let selectedTab,
-              selectedTab.session !== tab.session,
-              sessionManager.isActive(selectedTab.session) else {
-            return
-        }
-        
-        thumbnails.captureBeforeHiding(selectedTab)
-        sessionManager.deactivate(selectedTab.session)
     }
     
     // MARK: - Reordering And Removal
@@ -824,12 +744,6 @@ final class TabManager: NSObject {
         
         tabList(for: mode).move(from: sourceIndex, to: destinationIndex)
         persistState()
-    }
-    
-    func arrangeTabs(by arrangement: TabArrangement, mode: TabMode) {
-        tabList(for: mode).sort(by: arrangement)
-        persistState()
-        delegate?.tabManagerDidChangeTabs(self)
     }
     
     func removeTab(_ tab: Tab, behavior: TabRemovalBehavior) {
@@ -1030,7 +944,7 @@ final class TabManager: NSObject {
         }
     }
     
-    private func restoreTabIfNeeded(_ tab: Tab, showsThumbnail: Bool = true) {
+    private func restoreTabIfNeeded(_ tab: Tab) {
         switch tab.state.restoreState {
         case .pendingSession:
             guard let sessionState = tab.state.tabSessionState else {
@@ -1044,33 +958,8 @@ final class TabManager: NSObject {
             tab.state.suppressInitialNavigation = false
             tab.sessionHandler.load(url)
         case .none:
-            return
+            break
         }
-        
-        guard showsThumbnail,
-              let thumbnail = tab.thumbnail else {
-            return
-        }
-        
-        tab.state.restorationThumbnail = thumbnail
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.restorationThumbnailTimeout) { [weak self, weak tab] in
-            guard let self,
-                  let tab,
-                  tab.state.restorationThumbnail === thumbnail else {
-                return
-            }
-            
-            self.clearRestorationThumbnail(of: tab)
-        }
-    }
-    
-    func clearRestorationThumbnail(of tab: Tab) {
-        guard tab.state.restorationThumbnail != nil else {
-            return
-        }
-        
-        tab.state.restorationThumbnail = nil
-        notifyUpdate(for: tab, reason: .restorationThumbnail)
     }
     
     // MARK: - Session Recovery
@@ -1201,7 +1090,7 @@ final class TabManager: NSObject {
     }
     
     @discardableResult
-    func openExternalInput(_ input: String) -> Tab? {
+    func openExternalURL(_ url: URL) -> Tab? {
         let selectedURL = selectedTab?.url?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let isSelectedTabBlank = selectedURL.isEmpty || selectedURL.hasPrefix("about:blank")
         
@@ -1213,7 +1102,7 @@ final class TabManager: NSObject {
             tab = createTab(selecting: true)
         }
         
-        browse(to: input, in: tab)
+        browse(to: url.absoluteString, in: tab)
         return tab
     }
     
@@ -1280,17 +1169,11 @@ final class TabManager: NSObject {
             return
         }
         
-        thumbnails.captureHistoryThumbnail(of: tab)
         tab.session.goBack()
     }
     
     func goForward() {
-        guard let tab = selectedTab else {
-            return
-        }
-        
-        thumbnails.captureHistoryThumbnail(of: tab)
-        tab.session.goForward()
+        selectedTab?.session.goForward()
     }
     
     func goToHistory(offset: Int) {
@@ -1299,7 +1182,6 @@ final class TabManager: NSObject {
             return
         }
         
-        thumbnails.captureHistoryThumbnail(of: tab)
         tab.session.goToHistoryIndex(currentHistoryIndex + offset)
     }
     
@@ -1311,7 +1193,14 @@ final class TabManager: NSObject {
             return
         }
         
-        thumbnails.captureHistoryThumbnail(of: tab)
+        if let currentURL = tab.url {
+            delegate?.tabManager(
+                self,
+                captureHistoryThumbnailFor: tab,
+                url: currentURL
+            )
+            tab.state.preparedNavigationThumbnailURL = currentURL
+        }
         
         Task { @MainActor [weak self] in
             guard let self else {
@@ -1336,35 +1225,28 @@ final class TabManager: NSObject {
     // MARK: - Tab Updates
     
     func updateThumbnail(_ image: UIImage?, for tab: Tab) {
-        guard index(of: tab) != nil,
-              tab.thumbnail !== image else {
+        guard index(of: tab) != nil else {
             return
         }
         
         tab.thumbnail = image
-        store.persistThumbnail(image, for: tab.id) { [weak self, weak tab] storedThumbnail in
-            guard let self,
-                  let tab,
-                  tab.thumbnail === image else {
-                return
-            }
-            
-            tab.thumbnail = storedThumbnail
-            self.notifyUpdate(for: tab, reason: .thumbnail)
-        }
+        store.persistThumbnail(image, for: tab.id)
         notifyUpdate(for: tab, reason: .thumbnail)
     }
     
-    func updateHistoryThumbnail(
-        _ image: UIImage,
-        for entry: GeckoSessionHistoryIdentifier,
-        in history: [GeckoSessionHistoryIdentifier],
-        of tab: Tab
-    ) {
+    func updateHistoryThumbnail(_ image: UIImage, for tab: Tab, url: String, isPreparedForNavigation: Bool) {
+        if isPreparedForNavigation {
+            tab.state.preparedNavigationThumbnailURL = url
+        }
+        
+        guard let entry = tab.state.displayedHistoryEntry else {
+            return
+        }
+        
         NavigationHistoryStore.shared.updateThumbnail(
             image,
             for: entry,
-            in: history,
+            in: tab.state.tabSessionState?.history.compactMap(\.identifier) ?? [],
             tabID: tab.id
         ) { [weak self] in
             self?.notifyUpdate(for: tab, reason: .navigationState)

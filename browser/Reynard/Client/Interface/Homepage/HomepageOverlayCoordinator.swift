@@ -114,46 +114,16 @@ final class HomepageOverlayCoordinator {
     
     // MARK: - Thumbnails
     
-    func makeThumbnail(for tab: Tab, completion: @escaping (UIImage?) -> Void) {
-        guard let delegate else {
-            completion(nil)
-            return
+    func makeThumbnail(for tab: Tab) -> UIImage? {
+        guard let delegate,
+              let geometry = contentView.thumbnailCaptureGeometry else {
+            return nil
         }
         
-        let isShowingHomepageTab = overlayCoordinator.isPresented(.homepage, on: .embedded)
-        && tabManager.selectedTab.map(isHomepageTab) == true
-        let isConfiguredForTab = homepageViewController.isPrivateBrowsing == tab.isPrivate
-        && homepageViewController.contentMode == embeddedContentMode(layout: delegate.homepageLayout)
-        guard isShowingHomepageTab,
-              isConfiguredForTab,
-              let geometry = contentView.thumbnailGeometry(in: contentView) else {
-            completion(nil)
-            return
-        }
-        
-        let homepageView: UIView = homepageViewController.view
-        guard let homepageImage = homepageView.renderedImage() else {
-            completion(nil)
-            return
-        }
-        
-        let homepageFrame = homepageView.convert(homepageView.bounds, to: contentView)
-            .offsetBy(dx: -geometry.fullFrame.minX, dy: -geometry.fullFrame.minY)
-        let backgroundColor = UIColor.systemBackground.resolvedColor(with: contentView.traitCollection)
-        let format = UIGraphicsImageRendererFormat.preferred()
-        format.scale *= TabThumbnailController.thumbnailScale
-        format.opaque = true
-        format.preferredRange = .standard
-        TabThumbnailController.renderingQueue.async {
-            let image = UIGraphicsImageRenderer(size: geometry.fullFrame.size, format: format).image { context in
-                backgroundColor.setFill()
-                context.fill(CGRect(origin: .zero, size: geometry.fullFrame.size))
-                homepageImage.draw(in: homepageFrame)
-            }
-            DispatchQueue.main.async {
-                completion(image)
-            }
-        }
+        homepageViewController.setPrivateBrowsing(tab.isPrivate)
+        homepageViewController.setContentMode(embeddedContentMode(layout: delegate.homepageLayout))
+        homepageViewController.setShowsBackground(true)
+        return homepageViewController.makeThumbnail(size: geometry.size, visibleRect: geometry.visibleRect)
     }
     
     // MARK: - Presentation
@@ -398,7 +368,7 @@ extension HomepageOverlayCoordinator: AddressBarSearchDelegate {
 // MARK: - Homepage Section Delegate
 
 extension HomepageOverlayCoordinator: HomepageSectionDelegate {
-    func homepageDidRequestOpenURL(_ url: URL, disposition: TabOpenDisposition) {
+    func homepageSection(_ viewController: UIViewController, didRequestOpenURL url: URL, disposition: TabOpenDisposition) {
         overlayCoordinator.clearAddressBarScrollDismissal(for: .homepage)
         browserChrome.addressBar.setEditingState(.inactive)
         delegate?.updateHomepageLayout(animated: true, duration: UX.layoutAnimationDuration)
@@ -408,18 +378,22 @@ extension HomepageOverlayCoordinator: HomepageSectionDelegate {
         dismiss(animated: true)
     }
     
-    func homepageDidRequestShareURL(_ url: URL, sourceView: UIView) {
+    func homepageSection(
+        _ viewController: UIViewController,
+        didRequestShareURL url: URL,
+        sourceView: UIView
+    ) {
         delegate?.shareURLFromHomepage(
             url,
             sourceView: sourceView
         )
     }
     
-    func homepageDidRequestHideFromSuggestions(siteID: Int64) {
+    func homepageSection(_ viewController: UIViewController, didRequestHideFromSuggestions siteID: Int64) {
         HistoryStore.shared.hideFromSuggestions(siteID: siteID)
     }
     
-    func homepageDidSelectRecentlyClosedTab(id: UUID) {
+    func homepageSection(_ viewController: UIViewController, didSelectRecentlyClosedTab id: UUID) {
         overlayCoordinator.clearAddressBarScrollDismissal(for: .homepage)
         browserChrome.addressBar.setEditingState(.inactive)
         delegate?.updateHomepageLayout(animated: true, duration: UX.layoutAnimationDuration)
@@ -432,7 +406,7 @@ extension HomepageOverlayCoordinator: HomepageSectionDelegate {
         dismiss(animated: true)
     }
     
-    func homepageDidSelectSettings() {
+    func homepageSectionDidSelectSettings(_ viewController: UIViewController) {
         overlayCoordinator.clearAddressBarScrollDismissal(for: .homepage)
         browserChrome.addressBar.setEditingState(.inactive)
         delegate?.updateHomepageLayout(animated: true, duration: UX.layoutAnimationDuration)
@@ -440,7 +414,7 @@ extension HomepageOverlayCoordinator: HomepageSectionDelegate {
         delegate?.endHomepageEditing()
     }
     
-    func homepageDidSelectFolder(_ folder: BookmarkFolderSnapshot) {
+    func homepageSection(_ viewController: UIViewController, didSelectFolder folder: BookmarkFolderSnapshot) {
         homepageViewController.showFolder(folder)
     }
     

@@ -30,7 +30,6 @@ final class TabOverviewTopToolbar: UIView {
     private lazy var actionButtonStackView = UIStackView(arrangedSubviews: [clearTabsButton, addTabButton, doneButton])
     private lazy var liquidGlassActionToolbar = makeLiquidGlassActionToolbar()
     private let tabModeControl = UISegmentedControl(items: [NSLocalizedString("Private", comment: ""), NSLocalizedString("0 Tabs", comment: "")])
-    private var clearTabsMenuTabCount: Int?
     
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -53,28 +52,22 @@ final class TabOverviewTopToolbar: UIView {
             String.localizedStringWithFormat(NSLocalizedString("%d Tabs", comment: "Tab count"), tabCount),
             forSegmentAt: TabOverview.Mode.regularTabs.rawValue
         )
-        if visibleTabCount != clearTabsMenuTabCount {
-            clearTabsMenuTabCount = visibleTabCount
-            let clearTabsMenu = TabOverviewClearTabsMenu.make(
-                tabCount: visibleTabCount,
-                onClearTabs: { [weak self] in self?.onClearTabs?() },
-                onClearTabsOlderThan: { [weak self] age in self?.onClearTabsOlderThan?(age) }
-            )
-            clearTabsButton.installMenu(clearTabsMenu)
-            if #available(iOS 26.0, *) {
-                liquidGlassActionToolbar.items?.first?.menu = clearTabsMenu
-            }
-        }
-        
+        let clearTabsMenu = TabOverviewClearTabsMenu.make(
+            tabCount: visibleTabCount,
+            onClearTabs: { [weak self] in self?.onClearTabs?() },
+            onClearTabsOlderThan: { [weak self] age in self?.onClearTabsOlderThan?(age) }
+        )
+        clearTabsButton.installMenu(clearTabsMenu)
         doneButton.setActionEnabled(hasVisibleTab)
         if #available(iOS 26.0, *) {
+            liquidGlassActionToolbar.items?.first?.menu = clearTabsMenu
             liquidGlassActionToolbar.items?.last?.isEnabled = hasVisibleTab
         }
     }
     
     private func configureAppearance() {
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = .systemGray6
+        backgroundColor = .clear
         actionButtonStackView.translatesAutoresizingMaskIntoConstraints = false
         actionButtonStackView.axis = .horizontal
         actionButtonStackView.alignment = .center

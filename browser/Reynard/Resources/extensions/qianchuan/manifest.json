@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "千川计划助手",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "description": "千川计划助手：Reynard 原生面板的抓接口/查询后端（无自带界面）。",
   "browser_specific_settings": {
     "gecko": {
@@ -15,12 +15,15 @@
     }
   },
   "permissions": [
+    "geckoViewAddons",
+    "mozillaAddons",
     "tabs",
     "storage",
     "webRequest",
     "webRequestBlocking",
     "*://qianchuan.jinritemai.com/*",
-    "nativeMessaging"
+    "nativeMessaging",
+    "nativeMessagingFromContent"
   ],
   "background": {
     "scripts": [

@@ -87,7 +87,7 @@ final class FaviconStore {
     
     private let fileManager: FileManager
     private let storage: StorageURLs
-    private let stateQueue = DispatchQueue(label: "com.minh-ton.Reynard.FaviconStore.Queue", qos: .userInitiated)
+    private let stateQueue = DispatchQueue(label: "com.minh-ton.Reynard.FaviconStore.Queue", qos: .utility)
     private var database: OpaquePointer?
     private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     
@@ -139,12 +139,12 @@ final class FaviconStore {
             databaseURL: directoryURL.appendingPathComponent(Self.databaseName, isDirectory: false)
         )
         
-        stateQueue.async {
-            self.prepareStorageLocked()
-            self.openDatabaseLocked()
-            self.configureDatabaseLocked()
-            self.createSchemaLocked()
-            self.pruneExpiredEntriesLocked(now: Date())
+        stateQueue.sync {
+            prepareStorageLocked()
+            openDatabaseLocked()
+            configureDatabaseLocked()
+            createSchemaLocked()
+            pruneExpiredEntriesLocked(now: Date())
         }
     }
     
@@ -173,20 +173,6 @@ final class FaviconStore {
         }
         
         return cachedFavicon(for: pageURL)
-    }
-    
-    func loadCachedFavicon(for pageURLString: String?, completion: @escaping (UIImage?) -> Void) {
-        guard let pageURL = URLUtils.webURL(from: pageURLString) else {
-            completion(nil)
-            return
-        }
-        
-        stateQueue.async {
-            let image = self.cachedAssociationImageLocked(for: pageURL, now: Date())?.image
-            DispatchQueue.main.async {
-                completion(image)
-            }
-        }
     }
     
     func cachedFaviconPresentation(for pageURL: URL) -> FaviconPresentation? {
@@ -376,6 +362,8 @@ final class FaviconStore {
         for pageURL: URL,
         now: Date
     ) -> (association: SiteAssociation, image: UIImage)? {
+        pruneExpiredEntriesLocked(now: now)
+        
         guard let association = lookupAssociationLocked(for: pageURL),
               let image = loadImageLocked(for: association.imageKey) else {
             return nil
@@ -433,7 +421,7 @@ final class FaviconStore {
     }
     
     private static func shouldInsetIcon(forTransparencyAnalysisResult result: Int) -> Bool {
-        return result == 0 || result == 2 || result >= 5
+        return result == 0 || result == 2
     }
     
     private func fetchAndCacheFavicon(for pageURL: URL) async -> UIImage? {
@@ -515,6 +503,8 @@ final class FaviconStore {
     ) -> UIImage? {
         stateQueue.sync {
             let now = Date()
+            pruneExpiredEntriesLocked(now: now)
+            
             guard let imageKey = imageKeyLocked(forSourceURL: iconURL.absoluteString),
                   let image = loadImageLocked(for: imageKey),
                   !requiringTouchIconSize || isAcceptableTouchIcon(image) else {

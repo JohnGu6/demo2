@@ -9,7 +9,7 @@ import UIKit
 
 final class TabBarPresentation {
     private enum UX {
-        static let visibilityAnimationDuration: TimeInterval = 0.25
+        static let visibilityAnimationDuration: TimeInterval = 0.22
     }
     
     private unowned let tabBar: TabBar
@@ -26,24 +26,26 @@ final class TabBarPresentation {
         if visibility == .visible {
             tabBar.isHidden = false
         }
-        
-        let applyVisibility = {
-            self.tabBar.applyVisibility(visibility)
-            self.tabBar.superview?.layoutIfNeeded()
-        }
+        tabBar.applyVisibility(visibility)
         
         if animated, !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
                 withDuration: UX.visibilityAnimationDuration,
-                animations: applyVisibility,
+                animations: {
+                    self.tabBar.superview?.layoutIfNeeded()
+                },
                 completion: { [weak self] _ in
                     self?.finishVisibilityChange(to: visibility)
                 }
             )
         } else {
-            applyVisibility()
+            tabBar.superview?.layoutIfNeeded()
             finishVisibilityChange(to: visibility)
         }
+    }
+    
+    func setAlpha(_ alpha: CGFloat) {
+        tabBar.alpha = alpha
     }
     
     private func finishVisibilityChange(to visibility: TabBar.Visibility) {

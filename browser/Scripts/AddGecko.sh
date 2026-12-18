@@ -13,7 +13,7 @@ if [ "${CODE_SIGNING_ALLOWED:-YES}" = "NO" ] || [ -z "${SIGN_IDENTITY}" ]; then
 	SIGN_IDENTITY=-
 fi
 
-DEFAULT_THEME_SRC="${SRCROOT}/../engine/firefox/toolkit/mozapps/extensions/default-theme"
+DEFAULT_THEME_SRC="${SRCROOT}/../resources/default-theme"
 
 mkdir -p "${FRAMEWORKS_DIR}"
 mkdir -p "${GECKOVIEW_FW_FRAMEWORKS}"
@@ -31,10 +31,9 @@ done
 # copy the rest of the files, excluding the ones we already copied and the test files
 rsync -pvtrlL --delete --exclude "XUL" --exclude "*.dylib" --exclude "Test*" --exclude "test_*" --exclude "*_unittest" "${GECKO_DIST_BIN}/" "${GECKOVIEW_FW_FRAMEWORKS}"
 
-# 内置「千川计划助手」：直接随引擎资源一起塞进去，App 启动时当 built-in 扩展装好，
-# 用户不用自己装 xpi，也不会被签名拦。
+# bundle the built-in qianchuan extension (native panel data layer)
 QIANCHUAN_SRC="${SRCROOT}/Reynard/Resources/extensions/qianchuan"
-QIANCHUAN_DEST="${GECKOVIEW_FW_FRAMEWORKS}/browser/app/extensions/qianchuan"
+QIANCHUAN_DEST="${GECKOVIEW_FW_FRAMEWORKS}/extensions/qianchuan"
 if [ -d "${QIANCHUAN_SRC}" ]; then
 	mkdir -p "$(dirname "${QIANCHUAN_DEST}")"
 	rm -rf "${QIANCHUAN_DEST}"

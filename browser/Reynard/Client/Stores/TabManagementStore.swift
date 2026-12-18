@@ -7,7 +7,6 @@
 
 import Foundation
 import GeckoView
-import ImageIO
 import SQLite3
 import UIKit
 
@@ -35,6 +34,7 @@ final class TabManagementStore {
         let createdAt: Date?
         let openerTabID: UUID?
         let tabSessionState: String?
+        let thumbnail: UIImage?
         let isMuted: Bool
         let isPrivate: Bool
     }
@@ -80,32 +80,10 @@ final class TabManagementStore {
     private let fileManager: FileManager
     private let storage: StorageURLs
     private let stateQueue = DispatchQueue(label: "com.minh-ton.Reynard.TabManagementStore.Queue", qos: .userInitiated)
-    private let thumbnailQueue = DispatchQueue(label: "com.minh-ton.Reynard.TabManagementStore.ThumbnailQueue")
     private var database: OpaquePointer?
     private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     
     private let recentlyClosedTabLimit = 20
-    
-    private static let astcThumbnailProperties: [CFString: Any]? = {
-        typealias GetBoolAnswer = @convention(c) (CFString) -> Bool
-        let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2)
-        guard let useLZFSEKey = dlsym(defaultHandle, "kCGImagePropertyASTCUseLZFSE")?.assumingMemoryBound(to: CFString.self).pointee,
-              let getBoolAnswer = dlsym(defaultHandle, "MGGetBoolAnswer") else {
-            return nil
-        }
-        
-        // MobileGestalt key for ASTC support.
-        guard unsafeBitCast(getBoolAnswer, to: GetBoolAnswer.self)("ji56BO1mUeT7Qg9RO7Er9w" as CFString) else {
-            return nil
-        }
-        
-        return [
-            kCGImagePropertyEncoder: kCGImagePropertyASTCEncoder,
-            kCGImagePropertyASTCBlockSize: 0x44,
-            useLZFSEKey: true,
-        ]
-    }()
-    private static let thumbnailFileExtension = astcThumbnailProperties == nil ? "png" : "ktx"
     
     // MARK: - Lifecycle
     
@@ -125,12 +103,12 @@ final class TabManagementStore {
             thumbnailCacheDirectoryURL: directoryURL.appendingPathComponent("ThumbCache", isDirectory: true)
         )
         
-        stateQueue.async {
-            self.prepareStorageLocked()
-            self.openDatabaseLocked()
-            self.configureDatabaseLocked()
-            self.createSchemaLocked()
-            self.ensureStateRowLocked()
+        stateQueue.sync {
+            prepareStorageLocked()
+            openDatabaseLocked()
+            configureDatabaseLocked()
+            createSchemaLocked()
+            ensureStateRowLocked()
         }
     }
     
@@ -196,10 +174,7 @@ final class TabManagementStore {
     func removeWindows(notMatchingSceneIDs sceneIDs: Set<String>, supportsMultipleScenes: Bool) {
         stateQueue.async {
             defer {
-                let validTabIDs = self.fetchTabIDsLocked()
-                self.thumbnailQueue.async {
-                    self.pruneThumbCache(validTabIDs: validTabIDs)
-                }
+                self.pruneThumbCacheLocked(validTabIDs: self.fetchTabIDsLocked())
             }
             
             let windows = self.fetchWindowsLocked()
@@ -288,11 +263,10 @@ final class TabManagementStore {
                 url: $0.url,
                 createdAt: $0.createdAt,
                 openerTabID: $0.state.openerTabID,
-                tabSessionState: nil,
+                tabSessionState: $0.state.tabSessionState?.serializedString(),
                 isMuted: $0.isMuted
             )
         }
-        let regularSessionStates = regularTabs.map { tab in tab.state.tabSessionState.map { GeckoSessionState(copying: $0) } }
         let persistedPrivateTabs = privateTabs.map {
             PersistedTab(
                 id: $0.id,
@@ -306,18 +280,6 @@ final class TabManagementStore {
         }
         
         stateQueue.async {
-            let persistedRegularTabs = zip(persistedRegularTabs, regularSessionStates).map { tab, sessionState in
-                PersistedTab(
-                    id: tab.id,
-                    title: tab.title,
-                    url: tab.url,
-                    createdAt: tab.createdAt,
-                    openerTabID: tab.openerTabID,
-                    tabSessionState: sessionState?.serializedString(),
-                    isMuted: tab.isMuted
-                )
-            }
-            
             guard self.executeLocked("BEGIN IMMEDIATE TRANSACTION;") else {
                 return
             }
@@ -358,8 +320,8 @@ final class TabManagementStore {
         }
     }
     
-    func persistThumbnail(_ image: UIImage?, for tabID: UUID, storedThumbnailHandler: @escaping (UIImage?) -> Void) {
-        thumbnailQueue.async {
+    func persistThumbnail(_ image: UIImage?, for tabID: UUID) {
+        stateQueue.async {
             let fileURL = self.thumbnailFileURL(for: tabID)
             
             guard let image else {
@@ -369,34 +331,11 @@ final class TabManagementStore {
                 return
             }
             
-            guard let cgImage = image.cgImage else {
+            guard let data = image.pngData() else {
                 return
             }
             
-            let didWrite = self.writeThumbnail(cgImage, to: fileURL)
-            guard Self.astcThumbnailProperties != nil else {
-                return
-            }
-            
-            let storedThumbnail = didWrite ? self.readThumbnail(at: fileURL) : nil
-            DispatchQueue.main.async {
-                storedThumbnailHandler(storedThumbnail)
-            }
-        }
-    }
-    
-    func loadThumbnail(for tabID: UUID, completion: @escaping (UIImage?) -> Void) {
-        thumbnailQueue.async {
-            let thumbnail = self.readThumbnail(at: self.thumbnailFileURL(for: tabID))
-            DispatchQueue.main.async {
-                completion(thumbnail)
-            }
-        }
-    }
-    
-    func thumbnail(for tabID: UUID) -> UIImage? {
-        return thumbnailQueue.sync {
-            readThumbnail(at: thumbnailFileURL(for: tabID))
+            try? data.write(to: fileURL, options: .atomic)
         }
     }
     
@@ -905,6 +844,7 @@ final class TabManagementStore {
                     createdAt: optionalDate(from: statement, at: 3),
                     openerTabID: optionalString(from: statement, at: 6).flatMap { UUID(uuidString: $0) },
                     tabSessionState: optionalString(from: statement, at: 4),
+                    thumbnail: loadThumbnailLocked(for: id),
                     isMuted: sqlite3_column_int64(statement, 5) != 0,
                     isPrivate: isPrivate
                 )
@@ -1191,41 +1131,15 @@ final class TabManagementStore {
     
     // MARK: - Thumbnails
     
-    private func writeThumbnail(_ image: CGImage, to url: URL) -> Bool {
-        let type = Self.astcThumbnailProperties == nil ? "public.png" : "org.khronos.ktx"
-        let properties = Self.astcThumbnailProperties ?? [
-            kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGCompressionFilter: 0],
-        ]
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil) else {
-            return false
-        }
-        
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        return CGImageDestinationFinalize(destination)
-    }
-    
-    private func readThumbnail(at url: URL) -> UIImage? {
-        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, options) else {
+    private func loadThumbnailLocked(for tabID: UUID) -> UIImage? {
+        guard let data = try? Data(contentsOf: thumbnailFileURL(for: tabID)) else {
             return nil
         }
         
-        let thumbnail = UIImage(cgImage: image)
-        guard Self.astcThumbnailProperties == nil else {
-            return thumbnail
-        }
-        
-        if #available(iOS 15.0, *) {
-            return thumbnail.preparingForDisplay() ?? thumbnail
-        }
-        
-        return UIGraphicsImageRenderer(size: thumbnail.size, format: thumbnail.imageRendererFormat).image { _ in
-            thumbnail.draw(at: .zero)
-        }
+        return UIImage(data: data)
     }
     
-    private func pruneThumbCache(validTabIDs: Set<UUID>) {
+    private func pruneThumbCacheLocked(validTabIDs: Set<UUID>) {
         guard let fileURLs = try? fileManager.contentsOfDirectory(
             at: storage.thumbnailCacheDirectoryURL,
             includingPropertiesForKeys: nil,
@@ -1235,9 +1149,7 @@ final class TabManagementStore {
         }
         
         for fileURL in fileURLs {
-            let isCurrentFormat = fileURL.pathExtension == Self.thumbnailFileExtension
-            guard isCurrentFormat,
-                  let tabID = UUID(uuidString: fileURL.deletingPathExtension().lastPathComponent),
+            guard let tabID = UUID(uuidString: fileURL.deletingPathExtension().lastPathComponent),
                   validTabIDs.contains(tabID) else {
                 try? fileManager.removeItem(at: fileURL)
                 continue
@@ -1248,7 +1160,7 @@ final class TabManagementStore {
     private func thumbnailFileURL(for tabID: UUID) -> URL {
         return storage.thumbnailCacheDirectoryURL
             .appendingPathComponent(tabID.uuidString, isDirectory: false)
-            .appendingPathExtension(Self.thumbnailFileExtension)
+            .appendingPathExtension("png")
     }
     
     // MARK: - SQLite

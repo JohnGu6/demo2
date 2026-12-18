@@ -614,6 +614,10 @@ final class AddressBar: UIView {
         gestures?.resetHorizontalTransition()
     }
     
+    func performAfterTransition(_ completion: @escaping () -> Void) -> Bool {
+        gestures?.performAfterTransition(completion) ?? false
+    }
+    
     func animateAutomaticTabTransition(to tab: Tab, returning: Bool = false, completion: @escaping () -> Void) {
         gestures?.animateAutomaticTabTransition(to: tab, returning: returning, completion: completion)
     }
@@ -835,30 +839,6 @@ final class AddressBar: UIView {
         let showsTrailingButton = model.trailingButton != .hidden
         let showsSecondaryTrailingButton = model.secondaryTrailingButton != .hidden
         
-        let textTrailingConstraint: NSLayoutConstraint
-        let labelTrailingConstraint: NSLayoutConstraint
-        if showsSecondaryTrailingButton {
-            textTrailingConstraint = textTrailingToSecondaryButtonConstraint
-            labelTrailingConstraint = labelTrailingToSecondaryButtonConstraint
-        } else if showsTrailingButton {
-            textTrailingConstraint = textTrailingToButtonConstraint
-            labelTrailingConstraint = labelTrailingToButtonConstraint
-        } else {
-            textTrailingConstraint = textTrailingToBackgroundConstraint
-            labelTrailingConstraint = labelTrailingToBackgroundConstraint
-        }
-        
-        let contentConstraints: [NSLayoutConstraint] = [
-            showsTrailingButton ? secondaryTrailingButtonToButtonConstraint : secondaryTrailingButtonToBackgroundConstraint,
-            showsLeadingButton ? textLeadingToButtonConstraint : textLeadingToBackgroundConstraint,
-            textTrailingConstraint,
-            showsLeadingButton ? labelLeadingToButtonConstraint : labelLeadingToBackgroundConstraint,
-            labelTrailingConstraint,
-        ]
-        guard !contentConstraints.allSatisfy(\.isActive) else {
-            return
-        }
-        
         NSLayoutConstraint.deactivate([
             secondaryTrailingButtonToButtonConstraint,
             secondaryTrailingButtonToBackgroundConstraint,
@@ -873,7 +853,27 @@ final class AddressBar: UIView {
             labelTrailingToSecondaryButtonConstraint,
             labelTrailingToBackgroundConstraint,
         ])
-        NSLayoutConstraint.activate(contentConstraints)
+        
+        let textTrailingConstraint: NSLayoutConstraint
+        let labelTrailingConstraint: NSLayoutConstraint
+        if showsSecondaryTrailingButton {
+            textTrailingConstraint = textTrailingToSecondaryButtonConstraint
+            labelTrailingConstraint = labelTrailingToSecondaryButtonConstraint
+        } else if showsTrailingButton {
+            textTrailingConstraint = textTrailingToButtonConstraint
+            labelTrailingConstraint = labelTrailingToButtonConstraint
+        } else {
+            textTrailingConstraint = textTrailingToBackgroundConstraint
+            labelTrailingConstraint = labelTrailingToBackgroundConstraint
+        }
+        
+        NSLayoutConstraint.activate([
+            showsTrailingButton ? secondaryTrailingButtonToButtonConstraint : secondaryTrailingButtonToBackgroundConstraint,
+            showsLeadingButton ? textLeadingToButtonConstraint : textLeadingToBackgroundConstraint,
+            textTrailingConstraint,
+            showsLeadingButton ? labelLeadingToButtonConstraint : labelLeadingToBackgroundConstraint,
+            labelTrailingConstraint,
+        ])
     }
     
     private func applyContentState(_ state: ContentState) {
@@ -1372,12 +1372,12 @@ extension AddressBar: UIContextMenuInteractionDelegate {
            trailingButton.point(inside: trailingButtonLocation, with: nil) {
             return nil
         }
-        
+
         let leadingButtonLocation = leadingButton.convert(location, from: interaction.view)
         if leadingButton.point(inside: leadingButtonLocation, with: nil) {
             return nil
         }
-        
+
         let url = delegate?.addressBarShareableURL(self)
         let menuState = PasteAndGoMenuState()
         if #available(iOS 14.0, *) {

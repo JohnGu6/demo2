@@ -79,6 +79,8 @@ extension BrowserViewController: SearchOverlayCoordinatorDelegate, HomepageOverl
             return
         }
         
+        captureThumbnail(for: tabManager.selectedTab)
+        tabBar.setPendingExpansion(to: tab)
         browserChrome.addressBar.animateAutomaticTabTransition(to: tab) { [weak self] in
             self?.tabManager.selectTab(tab)
         }

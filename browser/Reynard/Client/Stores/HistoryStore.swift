@@ -54,11 +54,11 @@ final class HistoryStore {
             databaseURL: directoryURL.appendingPathComponent(Constants.databaseName, isDirectory: false)
         )
         
-        stateQueue.async {
-            self.prepareStorageLocked()
-            self.openDatabaseLocked()
-            self.configureDatabaseLocked()
-            self.createSchemaLocked()
+        stateQueue.sync {
+            prepareStorageLocked()
+            openDatabaseLocked()
+            configureDatabaseLocked()
+            createSchemaLocked()
         }
     }
     

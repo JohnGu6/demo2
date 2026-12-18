@@ -1,16 +1,16 @@
-name: Build iOS IPA（断点续编）
+name: Build iOS IPA（自编引擎 · 断点续编）
 
-# 和 build-ipa.yml 的区别：一个 job 编不完 6 小时，就切成几段。
+# 引擎自己编（Firefox 162.0.1，macos-15 免费 runner，sccache 分段续编），
+# App 侧直接用 1.0 那条线上真机验证过的做法：千川扩展内置 + 巨魔签名 + 出 ipa。
 #
-#   每次运行最多编 330 分钟 → 到点自动停 → 把 sccache 编译缓存存进 Actions 缓存
-#   → 下次 Re-run 自动接着上一次的进度编，已编过的编译单元直接命中、不重编。
-#   一般两轮（合计 6-8 小时墙钟）就出 dist，之后跟方案 A 一样只跑 app job。
+#   第一轮：编 Gecko，最多 330 分钟，到点自停，进度进 sccache 缓存
+#   编完了：dist 进缓存，同时把头文件单独打成 artifact 给 App job
+#   之后每一轮：缓存命中 → 直接编 App，约 15 分钟
 #
-# 用法：
-#   1. 把这个文件放到 .github/workflows/build-ipa.yml（替换原来的）
-#   2. 第一次跑会显示"没编完"的黄色提示，正常
-#   3. 去 Actions 页面点 Re-run all jobs，第二/三轮接着编
-#   4. 看到 app job 起来 = 引擎编完了，出包
+# 这一版相对上一版就修那一个报错：
+#   Reynard-Bridging-Header.h:18:9: error: 'GeckoView/GeckoViewSwiftSupport.h' file not found
+# 处理方式：头文件不再只靠缓存 —— 引擎 job 编完就地补齐 + 单独打包给 App job，
+# App job 铺回去再验一遍，缺了还能用稀疏克隆现补（约 10 秒）。
 
 on:
   push:
@@ -27,9 +27,12 @@ concurrency:
   # 续编绝不能被新推取消，否则进度白攒
   cancel-in-progress: false
 
+env:
+  DIST: engine/firefox/obj-aarch64-apple-ios/dist
+
 jobs:
   engine:
-    name: 引擎（分段编，缓存命中即跳过）
+    name: 引擎（分段续编，缓存命中即跳过）
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     timeout-minutes: 355
     outputs:
@@ -49,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           REL="$(shasum -a 256 engine/release.txt | cut -c1-12)"
-          # 这里故意不再把 patches/ tools/ 的内容算进 key：
+          # 这里故意不把 patches/ tools/ 的内容算进 key：
           # sccache 是按内容寻址的，改了某个 .cpp/.mm 只会让那一个编译单元失效，
           # 不会错用旧产物；但 key 一变整份缓存就取不回来，等于从头再编 3 小时。
           # 8a78f14a2dcb 是上一轮已经在用的那份缓存的固定段。
@@ -153,6 +156,35 @@ jobs:
             echo "::warning::本轮没编完（正常）。去 Actions 页面点 Re-run all jobs，下一轮接着编，已编过的不会重编。"
           fi
 
+      - name: 补齐 App 要的引擎头
+        if: steps.state.outputs.done == 'true'
+        run: |
+          set -euo pipefail
+          chmod +x tools/development/*.sh
+          # 有完整源码树时先从源码补全（能顺手把 ErrorList.h 这类生成头一起管了）
+          if [ -d engine/firefox ]; then
+            python3 tools/development/stage-headers.py --root "$PWD" || echo "::warning::闭包补全有未解析项，交给下面的硬性检查"
+          fi
+          ./tools/development/ensure-headers.sh
+
+      - name: 把头文件单独打一个小包（App job 用，缓存抽风也不怕）
+        if: steps.state.outputs.done == 'true'
+        run: |
+          set -euo pipefail
+          tar -czf gecko-headers.tgz -C "${DIST}" include
+          ls -lh gecko-headers.tgz
+          echo "dist/include 文件数：$(find "${DIST}/include" -type f | wc -l | tr -d ' ')"
+          test -s gecko-headers.tgz || { echo "::error::头文件包是空的"; exit 1; }
+
+      - name: 上传头文件包
+        if: steps.state.outputs.done == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: gecko-headers
+          path: gecko-headers.tgz
+          if-no-files-found: error
+          retention-days: 30
+
       - name: 存本轮编译缓存（供下一轮续编）
         if: always() && steps.dist.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -175,9 +207,10 @@ jobs:
     needs: engine
     if: needs.engine.outputs.done == 'true'
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - name: 检出仓库
+        uses: actions/checkout@v4
         with:
           submodules: false
 
@@ -190,51 +223,331 @@ jobs:
             browser/Reynard/ThirdParty
           key: ${{ needs.engine.outputs.cache-key }}
 
+      - name: 还原被缓存覆盖的源码
+        run: |
+          set -euo pipefail
+          # 缓存里存的是 browser/Reynard/ThirdParty 整个目录 —— 里面既有编好的
+          # libidevice_ffi.a / libZIPFoundation.a（要保留），也有 BlurUIKit 的源码
+          # （会被上一版的覆盖回来）。恢复之后把受版本管理的文件还原成仓库里的版本；
+          # 上一版多出来、这版没有的未跟踪文件也清掉（否则会被 Swift 当成源文件编）。
+          BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
+          echo "还原前 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
+          git checkout -- browser/Reynard/ThirdParty
+          git clean -fdq browser/Reynard/ThirdParty
+          echo "还原后 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
+          ls -l browser/Reynard/ThirdParty/idevice browser/Reynard/ThirdParty/ZIPFoundation 2>/dev/null || true
+
+      - name: 取回引擎头文件包
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: gecko-headers
+          path: /tmp/gecko-headers
+
+      - name: 铺回头文件包
+        run: |
+          set -euo pipefail
+          if [ -f /tmp/gecko-headers/gecko-headers.tgz ]; then
+            tar -xzf /tmp/gecko-headers/gecko-headers.tgz -C "${DIST}"
+            echo "铺回后 dist/include：$(find "${DIST}/include" -type f | wc -l | tr -d ' ') 个"
+          else
+            echo "::warning::没拿到头文件包，只用缓存里的 dist/include"
+          fi
+
+      - name: 补齐 App 要的引擎头
+        run: |
+          set -euo pipefail
+          chmod +x tools/development/*.sh
+          ./tools/development/ensure-headers.sh
+
+      - name: 补齐仓库自带的生成头
+        run: |
+          set -euo pipefail
+          # mach 会在 dist/include 里生成 ErrorList.h，但它在 Actions 缓存里
+          # 来回一趟会丢，于是仓库里放一份成品，每次构建都铺回去。
+          mkdir -p "${DIST}/include"
+          n=0
+          for f in tools/prebuilt/*.h; do
+            [ -f "${f}" ] || continue
+            cp -f "${f}" "${DIST}/include/$(basename "${f}")"
+            [ -s "${DIST}/include/$(basename "${f}")" ] || { echo "::error::铺回后是空的"; exit 1; }
+            n=$((n + 1))
+          done
+          [ "${n}" -gt 0 ] || { echo "::error::tools/prebuilt 里一个头都没有"; exit 1; }
+          echo "铺回 ${n} 个，dist/include 现在 $(find "${DIST}/include" -type f | wc -l | tr -d ' ') 个头"
+
       - name: 检查引擎产物
         run: |
           set -euo pipefail
-          test -f engine/firefox/obj-aarch64-apple-ios/dist/bin/XUL || { echo "::error::产物没取到，缓存可能被清，重跑一次"; exit 1; }
-          du -sh engine/firefox/obj-aarch64-apple-ios/dist
+          missing=0
+          for f in "$DIST/bin/XUL" "$DIST/include/GeckoView/GeckoViewSwiftSupport.h" \
+                   "$DIST/include/GeckoView/IOSBootstrap.h" "$DIST/include/ErrorList.h" \
+                   resources/default-theme/manifest.json \
+                   browser/Reynard/ThirdParty/idevice/libidevice_ffi.a; do
+            if [ -e "$f" ]; then echo "OK   $f"; else echo "缺!! $f"; missing=$((missing + 1)); fi
+          done
+          DYLIB_N="$(find "$DIST/bin" -maxdepth 1 -name "*.dylib" | wc -l | tr -d ' ')"
+          echo "dylib: ${DYLIB_N} 个 / dist/bin 合计: $(du -sh "$DIST/bin" | cut -f1)"
+          echo "dist 合计: $(du -sh "$DIST" | cut -f1)"
+          [ "$missing" -eq 0 ] || { echo "::error::上面标 缺!! 的没到位"; exit 1; }
+          [ "${DYLIB_N}" -ge 8 ] || { echo "::error::dylib 只有 ${DYLIB_N} 个，引擎二进制不完整"; exit 1; }
+
+      - name: 放开内置扩展位置白名单
+        run: |
+          set -euo pipefail
+          # 引擎的 validateBuiltInLocation() 只放行 resource://android/... 和
+          # resource://app/extensions/readerview/ 两个位置，千川扩展会被拒
+          # （面板里显示的就是 GeckoHandlerError 错误 1）。这里补一条我们的路径。
+          WEXT="${DIST}/bin/modules/GeckoViewWebExtension.sys.mjs"
+          [ -f "${WEXT}" ] || { echo "::error::找不到 ${WEXT}"; exit 1; }
+          python3 tools/trollstore/patch_builtin_whitelist.py "${WEXT}"
+          grep -q 'resource://app/extensions/qianchuan/' "${WEXT}" || { echo "::error::补丁没生效"; exit 1; }
+          grep -n 'resource://app/extensions/' "${WEXT}"
+
+      - name: 剔除会顶掉工具链的 Swift 并发库
+        run: |
+          set -euo pipefail
+          # 自编出来的 dist/bin 里可能带一份 libswift_Concurrency.dylib。
+          # Reynard.xcconfig 的 LIBRARY_SEARCH_PATHS 把 dist/bin 排在工具链前面，
+          # 留着它链接会绑到这份库上，Swift 并发 API 对不上就 undefined symbol。
+          if [ -f "${DIST}/bin/libswift_Concurrency.dylib" ]; then
+            rm -f "${DIST}/bin/libswift_Concurrency.dylib"
+            echo "已删除 dist/bin/libswift_Concurrency.dylib，并发库交给工具链"
+          else
+            echo "dist/bin 里没有 libswift_Concurrency.dylib"
+          fi
+          echo "剩余 dylib: $(ls "${DIST}/bin"/*.dylib | wc -l | tr -d ' ') 个"
+
+      - name: 校验头文件闭包
+        run: |
+          set -euo pipefail
+          # 不需要源码树，只检查 dist/include 是不是已经满足 App 的全部 include
+          python3 tools/development/stage-headers.py --root "$PWD" --verify-only
+
+      - name: 语法预演（只认 file not found）
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          LOG=/tmp/preflight.log
+          : > "$LOG"
+          n=0
+          fail=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            n=$((n + 1))
+            if ! xcrun clang++ -fsyntax-only -x objective-c++ -std=gnu++17 \
+                 -isysroot "$SDK" -target arm64-apple-ios13.0 \
+                 -I "$PWD/${DIST}/include" \
+                 -I "$PWD/browser/GeckoView" -I "$PWD/browser/GeckoView/Support" \
+                 -I "$PWD/browser/Helper" \
+                 -I "$PWD/browser/Reynard/ThirdParty" \
+                 "$f" >>"$LOG" 2>&1; then
+              fail=$((fail + 1))
+            fi
+          done < <(find browser/GeckoView browser/Helper \( -name "*.mm" -o -name "*.m" \) | sort)
+          echo "预演：$n 个文件，$fail 个报错"
+          if grep -q "file not found" "$LOG"; then
+            echo "::error::预演发现缺失的头文件："
+            grep "file not found" "$LOG" | sort -u | head -20
+            exit 1
+          fi
+          if [ "$fail" -gt 0 ]; then
+            echo "::warning::预演有 $fail 个文件报错（非缺头），交给 xcodebuild 判定"
+            grep -E "error:" "$LOG" | sort -u | head -10 || true
+          fi
+
+      - name: 用本次的 Xcode 重编 ZIPFoundation
+        run: |
+          set -euo pipefail
+          # 仓库里那份 ZIPFoundation 是预编译产物：一个二进制 .swiftmodule 加一个 .a。
+          # 二进制 swiftmodule 跟编译器版本绑死，换成 Xcode 26 后 Swift 会报
+          # "Unable to find module dependency"，所以每次用本次选定的 Xcode 重出一遍。
+          XC=""
+          for v in 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_${v}.app" ]; then
+              XC="/Applications/Xcode_${v}.app/Contents/Developer"
+              break
+            fi
+          done
+          [ -n "${XC}" ] || { echo "::error::镜像里没有 Xcode 26.x"; exit 1; }
+          export DEVELOPER_DIR="${XC}"
+
+          ZIPFOUNDATION_REVISION="e7048f0569f0ba37df26f8357f560b9d25e9a284"
+          OUT="browser/Reynard/ThirdParty/ZIPFoundation"
+          W="$(mktemp -d)"
+          git init -q "${W}"
+          git -C "${W}" fetch -q --depth 1 https://github.com/weichsel/ZIPFoundation.git "${ZIPFOUNDATION_REVISION}"
+          git -C "${W}" checkout -q --detach FETCH_HEAD
+
+          swiftc -version
+          xcrun --sdk iphoneos swiftc \
+            -target "arm64-apple-ios13.0" \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -swift-version 5 -module-name ZIPFoundation \
+            -emit-library -static -emit-module \
+            -emit-module-path "${W}/ZIPFoundation.swiftmodule" \
+            -o "${W}/libZIPFoundation.a" \
+            "${W}"/Sources/ZIPFoundation/*.swift
+
+          mkdir -p "${OUT}"
+          cp "${W}/ZIPFoundation.swiftmodule" "${W}/libZIPFoundation.a" "${OUT}/"
+
+          printf 'import ZIPFoundation\n' > "${W}/probe.swift"
+          xcrun --sdk iphoneos swiftc -typecheck \
+            -target "arm64-apple-ios13.0" \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -I "${OUT}" "${W}/probe.swift"
+          echo "ZIPFoundation 重编完成，模块可导入"
+
+      - name: 自检 · 源码是不是这一版
+        run: |
+          set -euo pipefail
+          fail=0
+          ADDON="browser/Reynard/Client/SessionManagement/Qianchuan/QianchuanAddon.swift"
+          BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
+          grep -q "^import GeckoView" "${ADDON}" || { echo "::error::${ADDON} 缺 import GeckoView（旧版）"; fail=1; }
+          grep -q "ObjCGradientSizing" "${BLUR}" && { echo "::error::${BLUR} 还带着没人用的 ObjC 桥接类（旧版）"; fail=1; }
+          [ "${fail}" -eq 0 ] || { echo "::error::仓库里的源码不是这一版"; exit 1; }
+          echo "源码对齐"
 
       - name: 编 App（不签名）
         run: |
           set -euo pipefail
+          # 上游的资源目录是 SF Symbols 7 导出的（模板格式 7.0），
+          # Xcode 16.4 的 actool 只认到 6.0，会在 CompileAssetCatalogVariant 报错。
+          # 镜像里装了 Xcode 26.x，换过去即可 —— 只影响这一步。
+          XC=""
+          for v in 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_${v}.app" ]; then
+              XC="/Applications/Xcode_${v}.app/Contents/Developer"
+              break
+            fi
+          done
+          if [ -n "${XC}" ]; then
+            export DEVELOPER_DIR="${XC}"
+            echo "用这个 Xcode：${XC}"
+          else
+            echo "::warning::镜像里没有 Xcode 26.x，回落默认 Xcode（资源目录可能编不过）"
+          fi
+          xcodebuild -version
+          echo "iOS SDK：$(xcrun --sdk iphoneos --show-sdk-version)"
           cd browser
-          xcodebuild \
-            -project Reynard.xcodeproj \
-            -scheme Reynard \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build | tee "$GITHUB_WORKSPACE/xcodebuild.log" | tail -40
+          if xcodebuild \
+               -project Reynard.xcodeproj \
+               -scheme Reynard \
+               -configuration Release \
+               -sdk iphoneos \
+               -derivedDataPath build \
+               ARCHS=arm64 \
+               ONLY_ACTIVE_ARCH=NO \
+               CODE_SIGNING_ALLOWED=NO \
+               CODE_SIGNING_REQUIRED=NO \
+               CODE_SIGN_IDENTITY="" \
+               build > /tmp/xcodebuild.log 2>&1; then
+            echo "构建成功"
+          else
+            echo "::error::构建失败"
+            grep -nE "error:|BUILD FAILED" /tmp/xcodebuild.log | sed 's|/Users/runner/work/[^ ]*/browser/||' | head -60 || true
+            echo "--- 日志尾部 ---"
+            tail -80 /tmp/xcodebuild.log
+            exit 1
+          fi
 
-      - name: 打包 ipa / tipa
+      - name: 巨魔化（补 ptrace helper + 巨魔方式签名）
         run: |
           set -euo pipefail
-          APP=$(find browser/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
-          echo "app: $APP"
-          mkdir -p out/Payload
-          cp -R "$APP" out/Payload/
-          cd out
-          zip -qry Reynard-Qianchuan.ipa Payload
-          cp Reynard-Qianchuan.ipa Reynard-Qianchuan.tipa
-          ls -lh
-          cd ..
-          mkdir -p artifact && cp out/Reynard-Qianchuan.ipa out/Reynard-Qianchuan.tipa artifact/
+          APP="$(find browser/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)"
+          [ -d "${APP}" ] || { echo "::error::没找到 .app"; exit 1; }
+          ENT_APP="browser/Reynard/Entitlements/Reynard.private.entitlements"
+          ENT_HELPER="browser/Helper/Entitlements/Reynard-Helper.private.entitlements"
+          ENT_JIT="browser/Reynard/JIT/Unsandboxed/ptrace_jit.entitlements"
+          echo "App: ${APP}"
 
-      - uses: actions/upload-artifact@v5
+          # 照上游 tools/release/create-ipa.sh --trollstore 的做法：
+          # 1) 用 clang 现编 ts_ptrace_jit（工程里没有这个 target）
+          # 2) 只给三个二进制写 entitlements：主程序、Helper、ts_ptrace_jit
+          # 3) 不给 .app / .appex 做 bundle 级签名
+          CLANG="$(xcrun --sdk iphoneos --find clang)"
+          SDKPATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "clang: ${CLANG}"
+          "${CLANG}" -arch arm64 -isysroot "${SDKPATH}" -miphoneos-version-min=13.0 -Os \
+            browser/Reynard/JIT/Unsandboxed/ptrace_jit.c -o "${APP}/ts_ptrace_jit"
+          chmod 0755 "${APP}/ts_ptrace_jit"
+          echo "ts_ptrace_jit 编好：$(wc -c < "${APP}/ts_ptrace_jit" | tr -d ' ') 字节"
+
+          sign_one() {
+            target="$1"
+            ents="$2"
+            label="$3"
+            if codesign --force --sign - --entitlements "${ents}" "${target}" 2>/tmp/sign.err; then
+              echo "已签：${label}"
+              return 0
+            fi
+            echo "codesign 失败（${label}）：$(cat /tmp/sign.err)"
+            if command -v ldid > /dev/null 2>&1; then
+              ldid -S"${ents}" "${target}" && echo "ldid 兜底成功：${label}" && return 0
+            elif command -v brew > /dev/null 2>&1; then
+              echo "试装 ldid 兜底"
+              brew install ldid > /dev/null 2>&1 || true
+              if command -v ldid > /dev/null 2>&1; then
+                ldid -S"${ents}" "${target}" && echo "ldid 兜底成功：${label}" && return 0
+              fi
+            fi
+            echo "::error::${label} 签不上，这个包装到巨魔上会是普通沙盒 App"
+            return 1
+          }
+
+          sign_one "${APP}/ts_ptrace_jit" "${ENT_JIT}" "ts_ptrace_jit"
+          sign_one "${APP}/Reynard" "${ENT_APP}" "主程序 Reynard"
+          HELPER="${APP}/PlugIns/Reynard Helper.appex/Reynard Helper"
+          if [ -f "${HELPER}" ]; then
+            sign_one "${HELPER}" "${ENT_HELPER}" "Reynard Helper"
+          else
+            echo "没有 Helper 可执行文件"
+          fi
+
+      - name: 校验巨魔签名
+        run: |
+          set -euo pipefail
+          APP="$(find browser/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)"
+          python3 tools/trollstore/check_entitlements.py "${APP}/Reynard" main
+          python3 tools/trollstore/check_entitlements.py "${APP}/ts_ptrace_jit" jit
+          HELPER="${APP}/PlugIns/Reynard Helper.appex/Reynard Helper"
+          if [ -f "${HELPER}" ]; then
+            python3 tools/trollstore/check_entitlements.py "${HELPER}" helper
+          fi
+
+      - name: 打包 ipa
+        run: |
+          set -euo pipefail
+          APP="$(find browser/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)"
+          [ -n "$APP" ] || { echo "::error::没找到 .app"; exit 1; }
+          echo "产物: $APP"
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg/Payload
+          cp -R "$APP" /tmp/pkg/Payload/
+          cd /tmp/pkg
+          zip -qry "$GITHUB_WORKSPACE/Reynard.ipa" Payload
+          cp "$GITHUB_WORKSPACE/Reynard.ipa" "$GITHUB_WORKSPACE/Reynard.tipa"
+          ls -lh "$GITHUB_WORKSPACE"/Reynard.i*
+          du -sh "$GITHUB_WORKSPACE/Reynard.ipa"
+          # 内置扩展的位置打出来，这个位置错了面板就是 错误 1
+          ls -d "$APP"/Frameworks/GeckoView.framework/Frameworks/extensions/* 2>/dev/null || true
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v5
         with:
-          name: reynard-qianchuan-ipa
-          path: artifact/*
+          name: reynard-ipa
+          path: |
+            Reynard.ipa
+            Reynard.tipa
           if-no-files-found: error
+          retention-days: 30
 
       - name: 失败也把日志留下
         if: failure()
         uses: actions/upload-artifact@v5
         with:
           name: build-logs
-          path: xcodebuild.log
+          path: /tmp/xcodebuild.log
           if-no-files-found: ignore
+          retention-days: 14

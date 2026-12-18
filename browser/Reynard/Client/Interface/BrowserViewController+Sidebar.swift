@@ -25,8 +25,8 @@ extension BrowserViewController: SidebarContentController, SidebarCoordinatorHos
         return tabManager.selectedTabMode == .private
     }
     
-    func openExternalInput(_ input: String) {
-        tabManager.openExternalInput(input)
+    func openExternalURL(_ url: URL) {
+        tabManager.openExternalURL(url)
     }
     
     func notifyScreenOrientationChanged(to interfaceOrientation: UIInterfaceOrientation) {

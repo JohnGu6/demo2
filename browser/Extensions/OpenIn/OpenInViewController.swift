@@ -32,21 +32,21 @@ final class OpenInViewController: UIViewController {
         }
         
         hasStartedOpenFlow = true
-        openSharedContentInBrowser()
+        openSharedLinkInBrowser()
     }
     
-    private func openSharedContentInBrowser() {
-        extractSharedInput { [weak self] sharedInput in
+    private func openSharedLinkInBrowser() {
+        extractSharedURL { [weak self] sharedURL in
             guard let self else {
                 return
             }
             
-            guard let sharedInput else {
-                self.finishWithError(message: "No link or text was provided.")
+            guard let sharedURL else {
+                self.finishWithError(message: "No link was provided.")
                 return
             }
             
-            guard let browserURL = self.browserOpenURL(for: sharedInput) else {
+            guard let browserURL = self.browserOpenURL(for: sharedURL) else {
                 self.finishWithError(message: "Unable to open Reynard.")
                 return
             }
@@ -55,7 +55,7 @@ final class OpenInViewController: UIViewController {
         }
     }
     
-    private func extractSharedInput(completion: @escaping (String?) -> Void) {
+    private func extractSharedURL(completion: @escaping (URL?) -> Void) {
         let inputItems = extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
         let providers = inputItems.flatMap { $0.attachments ?? [] }
         
@@ -64,18 +64,7 @@ final class OpenInViewController: UIViewController {
             urlProvider.loadItem(forTypeIdentifier: urlTypeIdentifier, options: nil) { item, _ in
                 let sharedURL = (item as? URL) ?? (item as? NSURL as URL?)
                 DispatchQueue.main.async {
-                    completion(sharedURL?.absoluteString)
-                }
-            }
-            return
-        }
-        
-        let textTypeIdentifier = kUTTypePlainText as String
-        if let textProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(textTypeIdentifier) }) {
-            textProvider.loadItem(forTypeIdentifier: textTypeIdentifier, options: nil) { item, _ in
-                let sharedText = item as? String
-                DispatchQueue.main.async {
-                    completion(sharedText)
+                    completion(sharedURL)
                 }
             }
             return
@@ -84,13 +73,13 @@ final class OpenInViewController: UIViewController {
         completion(nil)
     }
     
-    private func browserOpenURL(for sharedInput: String) -> URL? {
+    private func browserOpenURL(for sharedURL: URL) -> URL? {
         guard var components = URLComponents(string: "reynard://open") else {
             return nil
         }
         
         components.queryItems = [
-            URLQueryItem(name: "url", value: sharedInput)
+            URLQueryItem(name: "url", value: sharedURL.absoluteString)
         ]
         return components.url
     }

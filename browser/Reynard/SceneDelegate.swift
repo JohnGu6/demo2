@@ -20,8 +20,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.browserWindow = browserWindow
         
         handleIncomingURLContexts(connectionOptions.urlContexts)
-
-        // 千川助手是随 App 打包的内置扩展，启动时保证它处于已安装+已启用状态。
         Task { await QianchuanAddon.installIfNeeded() }
     }
     
@@ -71,28 +69,28 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     
     private func handleIncomingURLContexts(_ urlContexts: Set<UIOpenURLContext>) {
         guard let incomingURL = urlContexts.first?.url,
-              let browserInput = browserInput(from: incomingURL) else {
+              let resolvedURL = resolvedBrowserURL(from: incomingURL) else {
             return
         }
         
-        browserWindow?.openExternalInput(browserInput)
+        browserWindow?.openExternalURL(resolvedURL)
     }
     
-    private func browserInput(from incomingURL: URL) -> String? {
+    private func resolvedBrowserURL(from incomingURL: URL) -> URL? {
         guard let scheme = incomingURL.scheme?.lowercased() else {
             return nil
         }
         
         if scheme == "http" || scheme == "https" {
-            return incomingURL.absoluteString
+            return incomingURL
         }
         
         guard scheme == "reynard",
               let components = URLComponents(url: incomingURL, resolvingAgainstBaseURL: false),
-              let input = components.queryItems?.first(where: { $0.name == "url" })?.value else {
+              let encodedURL = components.queryItems?.first(where: { $0.name == "url" })?.value else {
             return nil
         }
         
-        return input
+        return URL(string: encodedURL)
     }
 }
