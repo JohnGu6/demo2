@@ -1,0 +1,172 @@
+name: Build & Release Unsigned IPA
+
+# 触发方式：
+#   1) push 到 main —— 自动构建并更新同一个版本的 Release
+#   2) 手动 Run workflow —— 可临时指定版本号
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（留空则读取 project.yml 里的 CFBundleShortVersionString）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_NAME: RifeFSRVideoEnhancer
+  SCHEME: RifeFSRVideoEnhancer
+
+jobs:
+  build-and-release:
+    name: Build & publish
+    # 按你的习惯固定在 macos-15
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          V="${{ inputs.version }}"
+          if [ -z "$V" ]; then
+            V=$(grep 'CFBundleShortVersionString' project.yml \
+                | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION=$V" >> "$GITHUB_ENV"
+          echo "Resolved version: $V"
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned, arm64)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project "${APP_NAME}.xcodeproj" \
+            -scheme "${SCHEME}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package unsigned IPA
+        id: pkg
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/${APP_NAME}.app"
+
+          echo "=== 校验编译产物 ==="
+          ls -lh "$APP_PATH"
+          test -f "$APP_PATH/${APP_NAME}"
+          if [ ! -d "$APP_PATH/RifeFlowNet.mlmodelc" ]; then
+            echo "::error::RifeFlowNet.mlmodelc 没有进包，Core ML 模型编译步骤失败"
+            exit 1
+          fi
+          test -f "$APP_PATH/Info.plist"
+
+          # ad-hoc 签名：TrollStore 可直接安装，AltStore / Sideloadly 也可再签
+          codesign --force --deep --sign - --timestamp=none "$APP_PATH"
+
+          rm -rf Payload "${APP_NAME}-${APP_VERSION}.ipa"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          IPA="${APP_NAME}-v${APP_VERSION}-unsigned.ipa"
+          zip -qry "$IPA" Payload
+
+          SHA=$(shasum -a 256 "$IPA" | awk '{print $1}')
+          SIZE=$(du -m "$IPA" | cut -f1)
+          echo "ipa=$IPA"     >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA"     >> "$GITHUB_OUTPUT"
+          echo "size=${SIZE}MB" >> "$GITHUB_OUTPUT"
+          echo "IPA=${IPA}"   >> "$GITHUB_ENV"
+          echo "SHA=${SHA}"   >> "$GITHUB_ENV"
+          echo "SIZE=${SIZE}MB" >> "$GITHUB_ENV"
+          ls -lh "$IPA"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-v${{ steps.ver.outputs.version }}
+          path: ${{ steps.pkg.outputs.ipa }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## ${APP_NAME} v${APP_VERSION}"
+            echo
+            if [ -f RELEASE_NOTES.md ]; then
+              cat RELEASE_NOTES.md
+            else
+              echo "本次构建未附带版本说明。"
+            fi
+            echo
+            echo "---"
+            echo
+            echo "### 构建信息"
+            echo
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 版本 | v${APP_VERSION} |"
+            echo "| 提交 | \`${GITHUB_SHA:0:7}\` |"
+            echo "| 构建时间 | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+            echo "| 文件 | \`${IPA}\`（${SIZE}） |"
+            echo "| SHA256 | \`${SHA}\` |"
+            echo
+            echo "> 未签名（ad-hoc）IPA：TrollStore 可直接安装；AltStore / Sideloadly / Feather 可重签。"
+            echo "> 运行环境 iOS 16.0+，arm64。"
+          } > "$NOTES"
+          echo "NOTES=$NOTES" >> "$GITHUB_ENV"
+          cat "$NOTES"
+
+      - name: Publish to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${APP_VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # 同一版本再次构建：覆盖资产 + 刷新说明，仍是一个 Release
+            gh release upload "$TAG" "$IPA" --clobber
+            gh release edit   "$TAG" --title "${APP_NAME} ${TAG}" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" "$IPA" \
+              --title "${APP_NAME} ${TAG}" \
+              --notes-file "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi
+          echo "已发布：$(gh release view "$TAG" --json url -q .url)"
