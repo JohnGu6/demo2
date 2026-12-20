@@ -24,26 +24,26 @@ enum ColorPipeline {
     ]
 
     /// AVFoundation 認得的原色（primaries）
+    /// 注意：`AVVideoColorPrimaries_EBU_3213` 只在 macOS 可用（API_UNAVAILABLE(ios)），不能放進來。
     private static let allowedPrimaries: Set<String> = [
         AVVideoColorPrimaries_ITU_R_709_2,
-        AVVideoColorPrimaries_EBU_3213,
         AVVideoColorPrimaries_SMPTE_C,
         AVVideoColorPrimaries_P3_D65,
         AVVideoColorPrimaries_ITU_R_2020
     ]
 
     /// AVFoundation 認得的轉移函數（transfer function）
+    /// 注意：`AVVideoTransferFunction_SMPTE_240M_1995` 同樣是 macOS 專屬。
     private static let allowedTransfers: Set<String> = [
         AVVideoTransferFunction_ITU_R_709_2,
-        AVVideoTransferFunction_SMPTE_240M_1995,
         AVVideoTransferFunction_Linear
     ]
 
     /// AVFoundation 認得的色度矩陣（YCbCr matrix）
+    /// 注意：`AVVideoYCbCrMatrix_SMPTE_240M_1995` 也是 macOS 專屬。
     private static let allowedMatrices: Set<String> = [
         AVVideoYCbCrMatrix_ITU_R_709_2,
         AVVideoYCbCrMatrix_ITU_R_601_4,
-        AVVideoYCbCrMatrix_SMPTE_240M_1995,
         AVVideoYCbCrMatrix_ITU_R_2020
     ]
 
