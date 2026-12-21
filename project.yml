@@ -28,15 +28,15 @@ targets:
     info:
       path: RifeFSRVideoEnhancer/Resources/Info.plist
       properties:
-        CFBundleDevelopmentRegion: zh-Hant
-        CFBundleDisplayName: RIFE超分補幀
-        CFBundleShortVersionString: "1.2.2"
-        CFBundleVersion: "6"
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleDisplayName: 帧造
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
-        NSPhotoLibraryUsageDescription: "需要相簿讀取權限，以選取要進行補幀與超分處理的影片。"
-        NSPhotoLibraryAddUsageDescription: "需要相簿寫入權限，以將 RIFE 補幀與 AMD FSR 1.0 / Apple MetalFX 超分處理後的影片儲存至相簿。"
+        NSPhotoLibraryUsageDescription: "需要读取相册权限，用来选择要补帧、超分的视频。"
+        NSPhotoLibraryAddUsageDescription: "需要写入相册权限，把处理好的成片存回相册。"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

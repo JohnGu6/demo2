@@ -1,10 +1,14 @@
 import SwiftUI
+import UIKit
 
 @main
-struct RifeFSRVideoEnhancerApp: App {
+struct FrameForgeApp: App {
+    @StateObject private var store = AppStore()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
+                .environmentObject(store)
         }
     }
 }

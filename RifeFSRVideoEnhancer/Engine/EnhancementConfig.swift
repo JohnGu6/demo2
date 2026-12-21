@@ -118,6 +118,9 @@ struct EnhancementOptions {
     var upscaleAlgorithm: UpscaleAlgorithm = .amdFsr1
     var fsrScale: FsrScaleOption = .x2_0
 
+    /// 碼率係數（bit / pixel / frame）。0.10 省空間、0.16 標準、0.22 高碼率。
+    var bitrateScale: Double = 0.16
+
     var isAnyEnabled: Bool {
         enableRife || enableFsr
     }

@@ -193,9 +193,9 @@ final class VideoEnhancementPipeline {
             throw EnhancementError.writerSetupFailed(error.localizedDescription)
         }
 
-        // 碼率：舊版係數 0.10（1080p60 只有約 12 Mbps），重新編碼後色度最先被犧牲。
-        // 這裡拉到 0.22，同時抬高下限與上限，讓高飽和大色塊不再發悶。
-        let rawBitrate = Int(Double(outW * outH) * min(outFPS, 120.0) * 0.22)
+        // 碼率係數由 UI 提供（0.10 省空間 / 0.16 標準 / 0.22 高碼率），重新編碼後色度最先被犧牲，
+        // 因此下限抬到 12 Mbps，上限 200 Mbps。
+        let rawBitrate = Int(Double(outW * outH) * min(outFPS, 120.0) * max(0.05, options.bitrateScale))
         let targetBitrate = min(max(rawBitrate, 12_000_000), 200_000_000)
 
         func makeVideoSettings(codec: AVVideoCodecType, includeColor: Bool) -> [String: Any] {

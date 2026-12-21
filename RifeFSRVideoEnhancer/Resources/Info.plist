@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>zh-Hant</string>
+	<string>zh-Hans</string>
 	<key>CFBundleDisplayName</key>
-	<string>RIFE超分補幀</string>
+	<string>帧造</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -17,17 +17,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.0</string>
+	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>需要相簿寫入權限，以將 RIFE 補幀與 AMD FSR 1.0 / Apple MetalFX 超分處理後的影片儲存至相簿。</string>
+	<string>需要写入相册权限，把处理好的成片存回相册。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>需要相簿讀取權限，以選取要進行補幀與超分處理的影片。</string>
+	<string>需要读取相册权限，用来选择要补帧、超分的视频。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
