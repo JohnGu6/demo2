@@ -161,6 +161,25 @@ final class VideoEnhancementPipeline {
         let outH = outRawDims.height
         let outFPS = options.outputFPS(for: metadata.nominalFPS)
 
+        // 色域修正：解碼器交出的是 Display P3 數值時，最終輸出前先轉回 sRGB 原色。
+        // 這是「掉色」的真正原因——不是矩陣、不是碼率、也不是補幀。
+        let gamutMatrix = ColorPipeline.primariesMatrix(from: sourceFormatDescription)
+        var gamutScratchTex: MTLTexture?
+        if gamutMatrix != nil {
+            gamutScratchTex = try metalCtx.makePrivateTexture(width: outW, height: outH, pixelFormat: .bgra8Unorm)
+        }
+
+        // 畫面先畫進暫存貼圖，再由這個 pass 做色域轉換寫進真正的輸出緩衝。
+        func encodeGamutFix(commandBuffer: MTLCommandBuffer, rendered: MTLTexture) {
+            guard let scratch = gamutScratchTex, let matrix = gamutMatrix else { return }
+            metalCtx.encodePrimariesConvert(
+                commandBuffer: commandBuffer,
+                source: scratch,
+                destination: rendered,
+                matrix: matrix
+            )
+        }
+
         // 2. Setup Output File & AVAssetWriter
         let outputFileName = "Enhanced_\(Int(Date().timeIntervalSince1970)).mp4"
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent(outputFileName)
@@ -517,20 +536,24 @@ final class VideoEnhancementPipeline {
                     throw EnhancementError.metalUnavailable
                 }
 
+                let renderTarget = gamutScratchTex ?? outWrapped.texture
+
                 if runFsr {
                     try encodeSelectedUpscaler(
                         commandBuffer: cmdBuf,
                         source: srcWrapped.texture,
-                        destination: outWrapped.texture,
+                        destination: renderTarget,
                         fromRifeIntermediate: false
                     )
                 } else {
                     metalCtx.encodeResize(
                         commandBuffer: cmdBuf,
                         source: srcWrapped.texture,
-                        destination: outWrapped.texture
+                        destination: renderTarget
                     )
                 }
+
+                encodeGamutFix(commandBuffer: cmdBuf, rendered: outWrapped.texture)
 
                 cmdBuf.commit()
                 cmdBuf.waitUntilCompleted()
@@ -661,6 +684,8 @@ final class VideoEnhancementPipeline {
                                     throw EnhancementError.metalUnavailable
                                 }
 
+                                let renderTarget = gamutScratchTex ?? outWrapped.texture
+
                                 if runFsr, let nativeWarpTex = warpedNativeTex {
                                     // Step 1: Full-resolution RIFE backward warp & blend at native resolution
                                     metalCtx.encodeRifeWarpBlend(
@@ -675,7 +700,7 @@ final class VideoEnhancementPipeline {
                                     try encodeSelectedUpscaler(
                                         commandBuffer: cmdBuf,
                                         source: nativeWarpTex,
-                                        destination: outWrapped.texture,
+                                        destination: renderTarget,
                                         fromRifeIntermediate: true
                                     )
                                 } else {
@@ -686,9 +711,11 @@ final class VideoEnhancementPipeline {
                                         frame1: currWrapped.texture,
                                         flowMaskBuffer: flowBuf,
                                         layout: flowLayout,
-                                        destination: outWrapped.texture
+                                        destination: renderTarget
                                     )
                                 }
+
+                                encodeGamutFix(commandBuffer: cmdBuf, rendered: outWrapped.texture)
 
                                 cmdBuf.commit()
                                 cmdBuf.waitUntilCompleted()

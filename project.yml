@@ -30,8 +30,8 @@ targets:
       properties:
         CFBundleDevelopmentRegion: zh-Hant
         CFBundleDisplayName: RIFE超分補幀
-        CFBundleShortVersionString: "1.2.1"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "1.2.2"
+        CFBundleVersion: "6"
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true

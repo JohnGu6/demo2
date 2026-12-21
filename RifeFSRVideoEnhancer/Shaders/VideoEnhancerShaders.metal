@@ -415,3 +415,26 @@ kernel void fsr1RcasKernel(
     float3 pix = (lobe * (b + d + h + f) + e) * rcpL;
     outTex.write(float4(clamp(pix, 0.0f, 1.0f), 1.0f), gid);
 }
+
+// MARK: - 4. 色域轉換（Display P3 / BT.2020 → sRGB，在線性光下做矩陣）
+
+inline float srgbDecodeScalar(float c) {
+    return (c <= 0.04045f) ? (c * (1.0f / 12.92f)) : pow((c + 0.055f) * (1.0f / 1.055f), 2.4f);
+}
+
+inline float srgbEncodeScalar(float c) {
+    c = clamp(c, 0.0f, 1.0f);
+    return (c <= 0.0031308f) ? (c * 12.92f) : (1.055f * pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
+kernel void primariesConvertKernel(texture2d<float, access::read> inTex [[texture(0)]],
+                                   texture2d<float, access::write> outTex [[texture(1)]],
+                                   constant float3x3 &colorMatrix [[buffer(0)]],
+                                   uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) { return; }
+    float4 src = inTex.read(gid);
+    float3 lin = float3(srgbDecodeScalar(src.r), srgbDecodeScalar(src.g), srgbDecodeScalar(src.b));
+    float3 conv = colorMatrix * lin;
+    float3 rgb = float3(srgbEncodeScalar(conv.r), srgbEncodeScalar(conv.g), srgbEncodeScalar(conv.b));
+    outTex.write(float4(rgb, 1.0f), gid);
+}

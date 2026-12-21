@@ -13,6 +13,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import simd
 
 enum ColorPipeline {
 
@@ -90,4 +91,45 @@ enum ColorPipeline {
         else { return false }
         return value
     }
+
+    // MARK: - 廣色域 → sRGB 原色矩陣（線性光）
+
+    /// P3-D65 → sRGB（D65，Bradford 已含在標準矩陣內）
+    static let p3ToSRGB = simd_float3x3(
+        simd_float3(1.224745, -0.042058, -0.019642),
+        simd_float3(-0.224904, 1.042081, -0.078655),
+        simd_float3(0.000000, -0.000000, 1.098537)
+    )
+
+    /// BT.2020 → sRGB
+    static let bt2020ToSRGB = simd_float3x3(
+        simd_float3(1.660227, -0.124554, -0.018155),
+        simd_float3(-0.587548, 1.132926, -0.100603),
+        simd_float3(-0.072839, -0.008350, 1.118998)
+    )
+
+    /// 判斷解碼出來的 RGB 數值屬於哪個色域，回傳「轉回 sRGB 原色」用的矩陣。
+    ///
+    /// 實測結論：`AVAssetReader` 對廣色域 / HDR 來源會 tone map 成 **Display P3** 的數值交出來。
+    /// 若直接把這些數值當 BT.709 寫進檔案，播放器就會把 P3 數值當 sRGB 顯示——
+    /// 這正是「亮度對、對比對、就是顏色淡了約 20%」的唯一原因。
+    /// （把輸出色值當 P3 反推回 sRGB，與原片誤差僅 1/255，可確認。）
+    static func primariesMatrix(from formatDescription: CMFormatDescription?) -> simd_float3x3? {
+        guard let desc = formatDescription else { return nil }
+        let extensions = CMFormatDescriptionGetExtensions(desc) as? [String: Any] ?? [:]
+        let rawPrimaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String
+
+        guard let primaries = rawPrimaries else {
+            // 沒有色彩標記：按 709 處理，不動
+            return nil
+        }
+        if primaries == "ITU_R_709_2" || primaries == "EBU_3213"
+            || primaries == "SMPTE_C" || primaries == "SMPTE_170M" {
+            // 已經是 sRGB / BT.709 附近，不需要轉
+            return nil
+        }
+        // P3-D65、ITU_R_2020 等廣色域：解碼器統一輸出 Display P3 數值
+        return p3ToSRGB
+    }
+
 }

@@ -2,6 +2,7 @@ import CoreVideo
 import Foundation
 import Metal
 import MetalFX
+import simd
 
 /// Matches `FsrEasuUniforms` in `VideoEnhancerShaders.metal`
 struct FsrEasuUniforms {
@@ -35,6 +36,7 @@ final class MetalEnhancerContext {
     let rifeWarpBlendPipeline: MTLComputePipelineState
     let fsrEasuPipeline: MTLComputePipelineState
     let fsrRcasPipeline: MTLComputePipelineState
+    let primariesConvertPipeline: MTLComputePipelineState
 
     /// Default balanced RCAS sharpness in stops (0.0 = sharpest, 0.25 = recommended clean video default)
     private let defaultRcasSharpnessStops: Float = 0.25
@@ -69,6 +71,7 @@ final class MetalEnhancerContext {
         self.rifeWarpBlendPipeline = try buildPipeline("rifeWarpBlendKernel")
         self.fsrEasuPipeline = try buildPipeline("fsr1EasuKernel")
         self.fsrRcasPipeline = try buildPipeline("fsr1RcasKernel")
+        self.primariesConvertPipeline = try buildPipeline("primariesConvertKernel")
     }
 
     func flushTextureCache() {
@@ -200,6 +203,24 @@ final class MetalEnhancerContext {
         encoder.setTexture(source, index: 0)
         encoder.setTexture(destination, index: 1)
         dispatch2D(encoder: encoder, pipeline: resizePipeline, width: destination.width, height: destination.height)
+        encoder.endEncoding()
+    }
+
+    /// 把廣色域（Display P3 / BT.2020）的 RGB 數值轉成 sRGB/BT.709 原色，線性光下做 3x3 矩陣。
+    /// 這是「輸出掉色」的真正修法：解碼器交出來的是 P3 數值，直接當 709 寫出去就會整體偏灰。
+    func encodePrimariesConvert(
+        commandBuffer: MTLCommandBuffer,
+        source: MTLTexture,
+        destination: MTLTexture,
+        matrix: simd_float3x3
+    ) {
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
+        encoder.setComputePipelineState(primariesConvertPipeline)
+        encoder.setTexture(source, index: 0)
+        encoder.setTexture(destination, index: 1)
+        var m = matrix
+        encoder.setBytes(&m, length: MemoryLayout<simd_float3x3>.stride, index: 0)
+        dispatch2D(encoder: encoder, pipeline: primariesConvertPipeline, width: destination.width, height: destination.height)
         encoder.endEncoding()
     }
 
