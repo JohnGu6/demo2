@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -148,7 +149,12 @@ final class VideoEnhancementPipeline {
         let sourceFormatDescription = CMSampleBufferGetFormatDescription(firstSample)
         let sourceColorProperties = ColorPipeline.videoColorProperties(from: sourceFormatDescription)
         let sourceIsFullRange = ColorPipeline.isFullRange(from: sourceFormatDescription)
-        print("[ColorPipeline] primaries=\(sourceColorProperties[AVVideoColorPrimariesKey] ?? "-") matrix=\(sourceColorProperties[AVVideoYCbCrMatrixKey] ?? "-") fullRange=\(sourceIsFullRange)")
+
+        // 輸出固定 BT.709：解碼階段已經把來源色彩正確轉成 RGB，之後整條管線都在 RGB 上跑，
+        // 再編碼時若沿用來源矩陣，很容易出現「資料用 601 轉、標籤寫 709」這種錯配，
+        // 播放器按標籤解讀就會整體掉色。統一 709 可以徹底避開這類不一致。
+        let outputColorProperties = ColorPipeline.bt709
+        print("[ColorPipeline] source primaries=\(sourceColorProperties[AVVideoColorPrimariesKey] ?? "-") matrix=\(sourceColorProperties[AVVideoYCbCrMatrixKey] ?? "-") fullRange=\(sourceIsFullRange) -> output BT.709")
 
         let outRawDims = options.outputDimensions(rawWidth: inW, rawHeight: inH)
         let outW = outRawDims.width
@@ -185,8 +191,8 @@ final class VideoEnhancementPipeline {
                 ]
             ]
             if includeColor {
-                // 關鍵：把來源色彩標記原樣帶進輸出檔
-                settings[AVVideoColorPropertiesKey] = sourceColorProperties
+                // 檔案層色彩標記，與每幀緩衝上的附件保持一致
+                settings[AVVideoColorPropertiesKey] = outputColorProperties
             }
             return settings
         }
@@ -395,6 +401,23 @@ final class VideoEnhancementPipeline {
             guard status == kCVReturnSuccess, let unwrapped = outPB else {
                 throw EnhancementError.pixelBufferAllocationFailed
             }
+
+            // 關鍵：VideoToolbox 做 RGB -> YUV 轉換時，優先看 pixel buffer 上的附件。
+            // 只設 AVVideoColorPropertiesKey 有時會被忽略，導致「資料 601、標籤 709」而整體掉色。
+            // 這裡把三個色彩附件直接釘在每一幀輸出緩衝上，確保轉換矩陣與檔案標籤一致。
+            if let matrix = outputColorProperties[AVVideoYCbCrMatrixKey] {
+                CVBufferSetAttachment(unwrapped, kCVImageBufferYCbCrMatrixKey, matrix as CFString, .shouldPropagate)
+            }
+            if let primaries = outputColorProperties[AVVideoColorPrimariesKey] {
+                CVBufferSetAttachment(unwrapped, kCVImageBufferColorPrimariesKey, primaries as CFString, .shouldPropagate)
+            }
+            if let transfer = outputColorProperties[AVVideoTransferFunctionKey] {
+                CVBufferSetAttachment(unwrapped, kCVImageBufferTransferFunctionKey, transfer as CFString, .shouldPropagate)
+            }
+            if let sRGB = CGColorSpace(name: CGColorSpace.sRGB) {
+                CVBufferSetAttachment(unwrapped, kCVImageBufferCGColorSpaceKey, sRGB, .shouldPropagate)
+            }
+
             return unwrapped
         }
 
